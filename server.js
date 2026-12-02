@@ -49,6 +49,39 @@ function tsdbState(e) {
   return 'pre';
 }
 
+// Player photos: ESPN soccer headshot coverage is sparse (most ids 404),
+// TheSportsDB free tier has proper cutouts. Resolved per player name and
+// cached 24h; '' means no photo found anywhere (monogram fallback in app).
+async function tsdbPhoto(name, team) {
+  const key = `photo:${(team || '').toLowerCase()}:${name.toLowerCase()}`;
+  return cached(key, 24 * 60 * 60 * 1000, async () => {
+    try {
+      const r = await tsdbFetch(
+        `/searchplayers.php?p=${encodeURIComponent(name)}`
+      );
+      const list = (r && r.player) || [];
+      if (!list.length) return '';
+      const norm = (s) => (s || '').toLowerCase().replace(/[^a-z0-9 ]/g, '');
+      const n = norm(name);
+      const t = norm(team);
+      const exact = list.filter((p) => norm(p.strPlayer) === n);
+      const pool = exact.length ? exact : list;
+      let pick =
+        pool.find(
+          (p) =>
+            t &&
+            (norm(p.strTeam).includes(t) || t.includes(norm(p.strTeam)))
+        ) || null;
+      if (!pick && pool.length === 1) pick = pool[0];
+      if (!pick && exact.length) pick = exact[0];
+      if (!pick) return '';
+      return pick.strCutout || pick.strThumb || '';
+    } catch (_) {
+      return '';
+    }
+  });
+}
+
 function tsdbNorm(e) {
   const state = tsdbState(e);
   const s = (e.strStatus || '').toUpperCase();
@@ -292,6 +325,12 @@ async function topScorer(sport, slug, teamId) {
   // Headshot CDN path differs per league (soccer / nba / wnba / ...).
   const photoSport = sport === 'soccer' ? 'soccer' : slug;
   best.photo = `https://a.espncdn.com/i/headshots/${photoSport}/players/full/${best.id}.png`;
+  if (sport === 'soccer') {
+    // ESPN soccer headshots are mostly 404; prefer a TheSportsDB cutout.
+    const teamName = (roster.team && roster.team.displayName) || '';
+    const tsdb = await tsdbPhoto(best.name, teamName);
+    if (tsdb) best.photo = tsdb;
+  }
   return best;
 }
 
@@ -312,6 +351,52 @@ const server = http.createServer(async (req, res) => {
         notes: APP_NOTES,
         apk_url: APK_URL,
       });
+    }
+    if (p === '/api/img') {
+      // Image proxy: some image hosts (TheSportsDB) send no CORS headers,
+      // which breaks Flutter-web image fetches. Whitelisted hosts only.
+      const raw = u.searchParams.get('u') || '';
+      let targetUrl;
+      try {
+        targetUrl = new URL(raw);
+      } catch (_) {
+        return sendJson(res, 400, { error: 'bad url' });
+      }
+      const okHosts = [
+        'r2.thesportsdb.com',
+        'www.thesportsdb.com',
+        'a.espncdn.com',
+      ];
+      if (targetUrl.protocol !== 'https:' || !okHosts.includes(targetUrl.host)) {
+        return sendJson(res, 400, { error: 'host not allowed' });
+      }
+      try {
+        const cachedImg = await cached(
+          `img:${raw}`,
+          24 * 60 * 60 * 1000,
+          async () => {
+            const r = await fetch(targetUrl.toString(), {
+              headers: { 'User-Agent': 'ms10-live-server/1.2' },
+            });
+            if (!r.ok) throw new Error(`img HTTP ${r.status}`);
+            const buf = Buffer.from(await r.arrayBuffer());
+            if (buf.length > 3 * 1024 * 1024) throw new Error('too big');
+            return JSON.stringify({
+              ct: r.headers.get('content-type') || 'image/png',
+              b64: buf.toString('base64'),
+            });
+          }
+        );
+        const { ct, b64 } = JSON.parse(cachedImg);
+        res.writeHead(200, {
+          'Content-Type': ct,
+          'Access-Control-Allow-Origin': '*',
+          'Cache-Control': 'public, max-age=86400',
+        });
+        return res.end(Buffer.from(b64, 'base64'));
+      } catch (_) {
+        return sendJson(res, 404, { error: 'image unavailable' });
+      }
     }
     if (p === '/api/news') {
       const cat = u.searchParams.get('cat') || 'all';
@@ -363,6 +448,28 @@ const server = http.createServer(async (req, res) => {
           target = `https://cdn.espn.com/core/soccer/standings?xhr=1&league=${slug}`;
         }
         ttl = 5 * 60 * 1000;
+      } else if (kind === 'playerPhotos') {
+        // Batch player photos (lineup, H2H cards): one app call, server
+        // fans out to TheSportsDB with a 24h per-player cache.
+        const team = (u.searchParams.get('team') || '').slice(0, 80);
+        const names = (u.searchParams.get('names') || '')
+          .split('|')
+          .map((s) => s.trim())
+          .filter(Boolean)
+          .slice(0, 40);
+        if (!names.length) {
+          return sendJson(res, 400, { error: 'bad names' });
+        }
+        const photos = {};
+        const queue = [...names];
+        const workers = Array.from({ length: 6 }, async () => {
+          while (queue.length) {
+            const n = queue.shift();
+            photos[n] = await tsdbPhoto(n, team);
+          }
+        });
+        await Promise.all(workers);
+        return sendJson(res, 200, { photos });
       } else if (kind === 'teamSchedule') {
         // A team's season matches within this competition (league vs cup,
         // whichever slug is passed). Cached 5 minutes like standings.
@@ -381,10 +488,10 @@ const server = http.createServer(async (req, res) => {
           return sendJson(res, 400, { error: 'bad team ids' });
         }
         const [h, a] = await Promise.all([
-          cached(`scorer:${sport}:${slug}:${home}`, 12 * 60 * 60 * 1000, () =>
+          cached(`scorer2:${sport}:${slug}:${home}`, 12 * 60 * 60 * 1000, () =>
             topScorer(sport, slug, home)
           ).catch(() => null),
-          cached(`scorer:${sport}:${slug}:${away}`, 12 * 60 * 60 * 1000, () =>
+          cached(`scorer2:${sport}:${slug}:${away}`, 12 * 60 * 60 * 1000, () =>
             topScorer(sport, slug, away)
           ).catch(() => null),
         ]);
