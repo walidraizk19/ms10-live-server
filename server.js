@@ -240,7 +240,7 @@ const server = http.createServer(async (req, res) => {
       const slug = u.searchParams.get('slug') || '';
       const okSlug = /^[a-z]{2,5}\.[0-9a-z]+$/.test(slug) && slug.length <= 20;
       if (!okSlug) return sendJson(res, 400, { error: 'bad slug' });
-      const espnSite = `https://site.api.espn.com/apis/site/v2/sports/soccer/${slug}`;
+      const espnSite = `https://site.web.api.espn.com/apis/site/v2/sports/soccer/${slug}`;
       let target = null;
       let ttl = 30 * 1000;
       if (kind === 'scoreboard') {
