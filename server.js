@@ -1,24 +1,16 @@
 // MS10 Live server: Arabic football news proxy (Google News RSS) +
-// Egyptian league data via API-Football free tier + app update manifest.
+// Egyptian league data via TheSportsDB free tier + app update manifest.
 // No npm dependencies; plain Node http server.
-// Env: APIFOOTBALL_KEY (required for Egypt endpoints),
-//      EGYPT_LEAGUE_ID (default 233), EGYPT_SEASON (default 2026),
-//      PORT (Render sets it), APP_VERSION_CODE, APP_VERSION_NAME, APP_NOTES.
+// Egypt data moved to TheSportsDB after API-Football suspended the free
+// account (shared-IP policy on Render). TheSportsDB's free key needs no
+// signup and has no IP policy.
+// Env: PORT (Render sets it), APP_VERSION_CODE, APP_VERSION_NAME, APP_NOTES.
 
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
 
 const PORT = process.env.PORT || 3000;
-const AF_KEY = process.env.APIFOOTBALL_KEY || '';
-// RapidAPI route: same API-FOOTBALL v3 data through RapidAPI's infra, so
-// requests no longer leave from Render's shared IP (the suspension cause).
-const RAPID_KEY = process.env.RAPIDAPI_KEY || '';
-const EGY_LEAGUE = process.env.EGYPT_LEAGUE_ID || '233';
-const EGY_SEASON = process.env.EGYPT_SEASON || '2026';
-const AF_BASE = RAPID_KEY
-  ? 'https://api-football-v3.p.rapidapi.com'
-  : 'https://v3.football.api-sports.io';
 
 const APP_VERSION_CODE = parseInt(process.env.APP_VERSION_CODE || '1', 10);
 const APP_VERSION_NAME = process.env.APP_VERSION_NAME || '1.0.0';
@@ -37,61 +29,104 @@ async function cached(key, ttlMs, fn) {
   return data;
 }
 
-// ---------- quota guard for API-Football free tier (100 req/day) ----------
-let quotaDay = new Date().toISOString().slice(0, 10);
-let quotaUsed = 0;
-function quotaNote() {
-  const today = new Date().toISOString().slice(0, 10);
-  if (quotaDay !== today) {
-    quotaDay = today;
-    quotaUsed = 0;
-  }
-  quotaUsed += 1;
-  return quotaUsed;
+// ---------- TheSportsDB (free key) for Egyptian football ----------
+const TSDB = 'https://www.thesportsdb.com/api/v1/json/123';
+// Egyptian Premier League + Egypt League Cup
+const TSDB_EGY = ['4829', '5185'];
+
+async function tsdbFetch(pathname) {
+  const res = await fetch(`${TSDB}${pathname}`, {
+    headers: { 'User-Agent': 'ms10-live-server/1.3' },
+  });
+  if (!res.ok) throw new Error(`thesportsdb HTTP ${res.status}`);
+  return res.json();
 }
 
-async function afFetch(endpoint) {
-  if (!AF_KEY && !RAPID_KEY) throw new Error('APIFOOTBALL_KEY not set');
-  const headers = RAPID_KEY
-    ? {
-        'x-rapidapi-key': RAPID_KEY,
-        'x-rapidapi-host': 'api-football-v3.p.rapidapi.com',
-      }
-    : { 'x-apisports-key': AF_KEY };
-  const res = await fetch(`${AF_BASE}${endpoint}`, { headers });
-  quotaNote();
-  if (!res.ok) throw new Error(`api-football HTTP ${res.status}`);
-  const json = await res.json();
-  if (json.errors && Object.keys(json.errors).length) {
-    throw new Error('api-football error: ' + JSON.stringify(json.errors));
-  }
-  return json.response || [];
+function tsdbState(e) {
+  const s = (e.strStatus || '').toUpperCase();
+  if (['1H', 'HT', '2H', 'ET', 'BT', 'P', 'LIVE', 'INT'].includes(s)) return 'in';
+  if (['FT', 'AET', 'PEN', 'MATCH FINISHED'].includes(s)) return 'post';
+  return 'pre';
 }
 
-// ---------- normalize API-Football fixtures ----------
-function mapState(short) {
-  if (['NS', 'TBD', 'PST', 'CANC', 'ABD', 'AWD', 'WO'].includes(short)) return 'pre';
-  if (['FT', 'AET', 'PEN'].includes(short)) return 'post';
-  return 'in'; // 1H HT 2H ET BT P LIVE INT
-}
-
-function normFixture(f) {
-  const st = f.fixture.status || {};
+function tsdbNorm(e) {
+  const state = tsdbState(e);
+  const s = (e.strStatus || '').toUpperCase();
   const minute =
-    st.short === 'HT' ? 'استراحة' : st.elapsed ? `${st.elapsed}'` : '';
+    state !== 'in'
+      ? ''
+      : s === 'HT'
+        ? 'استراحة'
+        : e.strProgress
+          ? `${e.strProgress}'`
+          : '';
+  let date = null;
+  if (e.strTimestamp) {
+    date = /Z|[+-]\d{2}:?\d{2}$/.test(e.strTimestamp)
+      ? e.strTimestamp
+      : `${e.strTimestamp}Z`;
+  }
   return {
-    id: f.fixture.id,
-    date: f.fixture.date,
-    home: f.teams.home.name,
-    away: f.teams.away.name,
-    homeLogo: f.teams.home.logo,
-    awayLogo: f.teams.away.logo,
-    homeScore: f.goals.home == null ? '' : String(f.goals.home),
-    awayScore: f.goals.away == null ? '' : String(f.goals.away),
-    state: mapState(st.short || 'NS'),
+    id: e.idEvent,
+    date,
+    home: e.strHomeTeam,
+    away: e.strAwayTeam,
+    homeLogo: e.strHomeTeamBadge || '',
+    awayLogo: e.strAwayTeamBadge || '',
+    homeScore: e.intHomeScore == null ? '' : String(e.intHomeScore),
+    awayScore: e.intAwayScore == null ? '' : String(e.intAwayScore),
+    state,
     minute,
-    detail: st.long || '',
+    detail: e.strStatus || '',
   };
+}
+
+async function egyptMatches() {
+  const out = new Map();
+  // live right now (all soccer, filtered to Egyptian leagues)
+  try {
+    const live = await tsdbFetch('/livescore.php?s=Soccer');
+    for (const e of live.livescore || []) {
+      if (TSDB_EGY.includes(String(e.idLeague))) {
+        out.set(String(e.idEvent), tsdbNorm(e));
+      }
+    }
+  } catch (err) {
+    console.error('egy livescore:', err.message);
+  }
+  // upcoming + recent results per Egyptian league (free tier: a few events)
+  for (const lg of TSDB_EGY) {
+    try {
+      const next = await tsdbFetch(`/eventsnextleague.php?id=${lg}`);
+      for (const e of next.events || []) {
+        out.set(String(e.idEvent), tsdbNorm(e));
+      }
+    } catch (err) {
+      console.error('egy next', lg, err.message);
+    }
+    try {
+      const past = await tsdbFetch(`/eventspastleague.php?id=${lg}`);
+      for (const e of past.events || []) {
+        out.set(String(e.idEvent), tsdbNorm(e));
+      }
+    } catch (err) {
+      console.error('egy past', lg, err.message);
+    }
+  }
+  const live = [];
+  const pre = [];
+  const post = [];
+  for (const m of out.values()) {
+    if (m.state === 'in') live.push(m);
+    else if (m.state === 'pre') pre.push(m);
+    else post.push(m);
+  }
+  const byDateAsc = (a, b) => (a.date || '').localeCompare(b.date || '');
+  const byDateDesc = (a, b) => (b.date || '').localeCompare(a.date || '');
+  live.sort(byDateAsc);
+  pre.sort(byDateAsc);
+  post.sort(byDateDesc);
+  return { matches: [...live, ...pre, ...post], source: 'thesportsdb' };
 }
 
 // ---------- Google News RSS ----------
@@ -196,6 +231,49 @@ function sendJson(res, code, obj) {
   res.end(JSON.stringify(obj));
 }
 
+// Season top scorer for one team: roster (site API) -> per-athlete season
+// statistics (core API), ranked by goals, then assists, then appearances.
+async function topScorer(slug, teamId) {
+  const ua = { 'User-Agent': 'ms10-live-server/1.2' };
+  const r = await fetch(
+    `https://site.web.api.espn.com/apis/site/v2/sports/soccer/${slug}/teams/${teamId}/roster`,
+    { headers: ua }
+  );
+  if (!r.ok) throw new Error(`roster HTTP ${r.status}`);
+  const roster = await r.json();
+  const season = (roster.season && roster.season.year) || new Date().getFullYear();
+  const athletes = roster.athletes || [];
+  const rows = await Promise.all(
+    athletes.map(async (a) => {
+      try {
+        const sr = await fetch(
+          `https://sports.core.api.espn.com/v2/sports/soccer/leagues/${slug}/seasons/${season}/types/1/athletes/${a.id}/statistics?lang=en&region=us`,
+          { headers: ua }
+        );
+        if (!sr.ok) return null;
+        const st = await sr.json();
+        let goals = 0, assists = 0, apps = 0;
+        for (const c of (st.splits && st.splits.categories) || []) {
+          for (const s of c.stats || []) {
+            if (s.name === 'totalGoals') goals = s.value || 0;
+            if (s.name === 'goalAssists') assists = s.value || 0;
+            if (s.name === 'appearances') apps = s.value || 0;
+          }
+        }
+        return { id: String(a.id), name: a.displayName || '', goals, assists, apps };
+      } catch (_) {
+        return null;
+      }
+    })
+  );
+  const valid = rows.filter((x) => x && x.name);
+  if (!valid.length) return null;
+  valid.sort(
+    (x, y) => y.goals - x.goals || y.assists - x.assists || y.apps - x.apps
+  );
+  return valid[0];
+}
+
 const server = http.createServer(async (req, res) => {
   const u = new URL(req.url, `http://localhost:${PORT}`);
   const p = u.pathname;
@@ -203,9 +281,7 @@ const server = http.createServer(async (req, res) => {
     if (p === '/health') {
       return sendJson(res, 200, {
         ok: true,
-        quotaUsedToday: quotaUsed,
-        keyConfigured: !!(AF_KEY || RAPID_KEY),
-        viaRapidApi: !!RAPID_KEY,
+        egyptProvider: 'thesportsdb',
       });
     }
     if (p === '/api/manifest') {
@@ -226,10 +302,7 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, data);
     }
     if (p === '/api/egypt/live') {
-      const data = await cached('egy:live', 3 * 60 * 1000, async () => {
-        const r = await afFetch(`/fixtures?league=${EGY_LEAGUE}&live=all`);
-        return { matches: r.map(normFixture) };
-      });
+      const data = await cached('egy:live', 3 * 60 * 1000, egyptMatches);
       return sendJson(res, 200, data);
     }
     // ESPN proxy: browsers get CORS-blocked on some ESPN responses (cached
@@ -257,6 +330,23 @@ const server = http.createServer(async (req, res) => {
       } else if (kind === 'standings') {
         target = `https://cdn.espn.com/core/soccer/standings?xhr=1&league=${slug}`;
         ttl = 5 * 60 * 1000;
+      } else if (kind === 'scorers') {
+        // Season top scorer per team: ESPN roster + per-athlete core
+        // statistics, aggregated server-side and cached 12h per team.
+        const home = u.searchParams.get('home') || '';
+        const away = u.searchParams.get('away') || '';
+        if (!/^\d+$/.test(home) || !/^\d+$/.test(away)) {
+          return sendJson(res, 400, { error: 'bad team ids' });
+        }
+        const [h, a] = await Promise.all([
+          cached(`scorer:${slug}:${home}`, 12 * 60 * 60 * 1000, () =>
+            topScorer(slug, home)
+          ).catch(() => null),
+          cached(`scorer:${slug}:${away}`, 12 * 60 * 60 * 1000, () =>
+            topScorer(slug, away)
+          ).catch(() => null),
+        ]);
+        return sendJson(res, 200, { home: h, away: a });
       } else {
         return sendJson(res, 404, { error: 'unknown endpoint' });
       }
