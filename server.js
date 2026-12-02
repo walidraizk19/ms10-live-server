@@ -222,46 +222,6 @@ const server = http.createServer(async (req, res) => {
       });
       return sendJson(res, 200, data);
     }
-    if (p === '/api/egypt/fixtures') {
-      const date = u.searchParams.get('date');
-      const key = `egy:fx:${date || 'today'}`;
-      const data = await cached(key, 30 * 60 * 1000, async () => {
-        const d = date || new Date().toISOString().slice(0, 10);
-        const r = await afFetch(
-          `/fixtures?league=${EGY_LEAGUE}&season=${EGY_SEASON}&date=${d}`
-        );
-        return { matches: r.map(normFixture) };
-      });
-      return sendJson(res, 200, data);
-    }
-    if (p === '/api/egypt/standings') {
-      const data = await cached('egy:stand', 60 * 60 * 1000, async () => {
-        const r = await afFetch(
-          `/standings?league=${EGY_LEAGUE}&season=${EGY_SEASON}`
-        );
-        const groups = (r[0] && r[0].league && r[0].league.standings) || [];
-        const rows = [];
-        for (const g of groups) {
-          for (const row of g) {
-            rows.push({
-              pos: row.rank,
-              team: row.team.name,
-              logo: row.team.logo,
-              played: row.all.played,
-              won: row.all.win,
-              drawn: row.all.draw,
-              lost: row.all.lose,
-              gf: row.all.goals.for,
-              ga: row.all.goals.against,
-              diff: row.goalsDiff == null ? '' : String(row.goalsDiff),
-              points: row.points,
-            });
-          }
-        }
-        return { rows };
-      });
-      return sendJson(res, 200, data);
-    }
     if (p.startsWith('/api/')) {
       return sendJson(res, 404, { error: 'unknown endpoint' });
     }
