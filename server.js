@@ -217,7 +217,7 @@ const server = http.createServer(async (req, res) => {
     }
     if (p === '/api/egypt/live') {
       const data = await cached('egy:live', 3 * 60 * 1000, async () => {
-        const r = await afFetch(`/fixtures?league=${EGY_LEAGUE}&season=${EGY_SEASON}&live=all`);
+        const r = await afFetch(`/fixtures?league=${EGY_LEAGUE}&live=all`);
         return { matches: r.map(normFixture) };
       });
       return sendJson(res, 200, data);
