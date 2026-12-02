@@ -232,11 +232,28 @@ function sendJson(res, code, obj) {
 }
 
 // Season top scorer for one team: roster (site API) -> per-athlete season
-// statistics (core API), ranked by goals, then assists, then appearances.
-async function topScorer(slug, teamId) {
+// statistics (core API). Stat names and season-type differ per sport:
+// soccer ranks by goals, basketball by points.
+const SCORER_STATS = {
+  soccer: {
+    types: 1,
+    main: 'totalGoals',
+    second: 'goalAssists',
+    games: 'appearances',
+  },
+  basketball: {
+    types: 2,
+    main: 'points',
+    second: 'assists',
+    games: 'gamesPlayed',
+  },
+};
+
+async function topScorer(sport, slug, teamId) {
+  const conf = SCORER_STATS[sport] || SCORER_STATS.soccer;
   const ua = { 'User-Agent': 'ms10-live-server/1.2' };
   const r = await fetch(
-    `https://site.web.api.espn.com/apis/site/v2/sports/soccer/${slug}/teams/${teamId}/roster`,
+    `https://site.web.api.espn.com/apis/site/v2/sports/${sport}/${slug}/teams/${teamId}/roster`,
     { headers: ua }
   );
   if (!r.ok) throw new Error(`roster HTTP ${r.status}`);
@@ -247,7 +264,7 @@ async function topScorer(slug, teamId) {
     athletes.map(async (a) => {
       try {
         const sr = await fetch(
-          `https://sports.core.api.espn.com/v2/sports/soccer/leagues/${slug}/seasons/${season}/types/1/athletes/${a.id}/statistics?lang=en&region=us`,
+          `https://sports.core.api.espn.com/v2/sports/${sport}/leagues/${slug}/seasons/${season}/types/${conf.types}/athletes/${a.id}/statistics?lang=en&region=us`,
           { headers: ua }
         );
         if (!sr.ok) return null;
@@ -255,9 +272,9 @@ async function topScorer(slug, teamId) {
         let goals = 0, assists = 0, apps = 0;
         for (const c of (st.splits && st.splits.categories) || []) {
           for (const s of c.stats || []) {
-            if (s.name === 'totalGoals') goals = s.value || 0;
-            if (s.name === 'goalAssists') assists = s.value || 0;
-            if (s.name === 'appearances') apps = s.value || 0;
+            if (s.name === conf.main) goals = s.value || 0;
+            if (s.name === conf.second) assists = s.value || 0;
+            if (s.name === conf.games) apps = s.value || 0;
           }
         }
         return { id: String(a.id), name: a.displayName || '', goals, assists, apps };
@@ -271,7 +288,11 @@ async function topScorer(slug, teamId) {
   valid.sort(
     (x, y) => y.goals - x.goals || y.assists - x.assists || y.apps - x.apps
   );
-  return valid[0];
+  const best = valid[0];
+  // Headshot CDN path differs per league (soccer / nba / wnba / ...).
+  const photoSport = sport === 'soccer' ? 'soccer' : slug;
+  best.photo = `https://a.espncdn.com/i/headshots/${photoSport}/players/full/${best.id}.png`;
+  return best;
 }
 
 const server = http.createServer(async (req, res) => {
@@ -311,9 +332,17 @@ const server = http.createServer(async (req, res) => {
     if (p.startsWith('/api/espn/')) {
       const kind = p.slice('/api/espn/'.length);
       const slug = u.searchParams.get('slug') || '';
-      const okSlug = /^[a-z]{2,5}\.[0-9a-z]+$/.test(slug) && slug.length <= 20;
-      if (!okSlug) return sendJson(res, 400, { error: 'bad slug' });
-      const espnSite = `https://site.web.api.espn.com/apis/site/v2/sports/soccer/${slug}`;
+      // Multi-sport: sport param (soccer default) + slug validated per sport.
+      const sport = u.searchParams.get('sport') || 'soccer';
+      const okSport = ['soccer', 'basketball', 'tennis'].includes(sport);
+      const okSlug =
+        (sport === 'soccer'
+          ? /^[a-z]{2,5}\.[0-9a-z]+$/.test(slug)
+          : /^[a-z0-9-]{2,30}$/.test(slug)) && slug.length <= 30;
+      if (!okSport || !okSlug) {
+        return sendJson(res, 400, { error: 'bad slug or sport' });
+      }
+      const espnSite = `https://site.web.api.espn.com/apis/site/v2/sports/${sport}/${slug}`;
       let target = null;
       let ttl = 30 * 1000;
       if (kind === 'scoreboard') {
@@ -328,7 +357,11 @@ const server = http.createServer(async (req, res) => {
         target = `${espnSite}/teams`;
         ttl = 5 * 60 * 1000;
       } else if (kind === 'standings') {
-        target = `https://cdn.espn.com/core/soccer/standings?xhr=1&league=${slug}`;
+        if (sport === 'basketball') {
+          target = `https://site.web.api.espn.com/apis/v2/sports/basketball/${slug}/standings`;
+        } else {
+          target = `https://cdn.espn.com/core/soccer/standings?xhr=1&league=${slug}`;
+        }
         ttl = 5 * 60 * 1000;
       } else if (kind === 'scorers') {
         // Season top scorer per team: ESPN roster + per-athlete core
@@ -339,11 +372,11 @@ const server = http.createServer(async (req, res) => {
           return sendJson(res, 400, { error: 'bad team ids' });
         }
         const [h, a] = await Promise.all([
-          cached(`scorer:${slug}:${home}`, 12 * 60 * 60 * 1000, () =>
-            topScorer(slug, home)
+          cached(`scorer:${sport}:${slug}:${home}`, 12 * 60 * 60 * 1000, () =>
+            topScorer(sport, slug, home)
           ).catch(() => null),
-          cached(`scorer:${slug}:${away}`, 12 * 60 * 60 * 1000, () =>
-            topScorer(slug, away)
+          cached(`scorer:${sport}:${slug}:${away}`, 12 * 60 * 60 * 1000, () =>
+            topScorer(sport, slug, away)
           ).catch(() => null),
         ]);
         return sendJson(res, 200, { home: h, away: a });
