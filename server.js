@@ -11,9 +11,14 @@ const path = require('path');
 
 const PORT = process.env.PORT || 3000;
 const AF_KEY = process.env.APIFOOTBALL_KEY || '';
+// RapidAPI route: same API-FOOTBALL v3 data through RapidAPI's infra, so
+// requests no longer leave from Render's shared IP (the suspension cause).
+const RAPID_KEY = process.env.RAPIDAPI_KEY || '';
 const EGY_LEAGUE = process.env.EGYPT_LEAGUE_ID || '233';
 const EGY_SEASON = process.env.EGYPT_SEASON || '2026';
-const AF_BASE = 'https://v3.football.api-sports.io';
+const AF_BASE = RAPID_KEY
+  ? 'https://api-football-v3.p.rapidapi.com'
+  : 'https://v3.football.api-sports.io';
 
 const APP_VERSION_CODE = parseInt(process.env.APP_VERSION_CODE || '1', 10);
 const APP_VERSION_NAME = process.env.APP_VERSION_NAME || '1.0.0';
@@ -46,10 +51,14 @@ function quotaNote() {
 }
 
 async function afFetch(endpoint) {
-  if (!AF_KEY) throw new Error('APIFOOTBALL_KEY not set');
-  const res = await fetch(`${AF_BASE}${endpoint}`, {
-    headers: { 'x-apisports-key': AF_KEY },
-  });
+  if (!AF_KEY && !RAPID_KEY) throw new Error('APIFOOTBALL_KEY not set');
+  const headers = RAPID_KEY
+    ? {
+        'x-rapidapi-key': RAPID_KEY,
+        'x-rapidapi-host': 'api-football-v3.p.rapidapi.com',
+      }
+    : { 'x-apisports-key': AF_KEY };
+  const res = await fetch(`${AF_BASE}${endpoint}`, { headers });
   quotaNote();
   if (!res.ok) throw new Error(`api-football HTTP ${res.status}`);
   const json = await res.json();
@@ -195,7 +204,8 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, {
         ok: true,
         quotaUsedToday: quotaUsed,
-        keyConfigured: !!AF_KEY,
+        keyConfigured: !!(AF_KEY || RAPID_KEY),
+        viaRapidApi: !!RAPID_KEY,
       });
     }
     if (p === '/api/manifest') {
@@ -221,6 +231,47 @@ const server = http.createServer(async (req, res) => {
         return { matches: r.map(normFixture) };
       });
       return sendJson(res, 200, data);
+    }
+    // ESPN proxy: browsers get CORS-blocked on some ESPN responses (cached
+    // variants without Access-Control-Allow-Origin), so all app data flows
+    // through here. Whitelisted paths and league slugs only.
+    if (p.startsWith('/api/espn/')) {
+      const kind = p.slice('/api/espn/'.length);
+      const slug = u.searchParams.get('slug') || '';
+      const okSlug = /^[a-z]{2,5}\.[0-9a-z]+$/.test(slug) && slug.length <= 20;
+      if (!okSlug) return sendJson(res, 400, { error: 'bad slug' });
+      const espnSite = `https://site.api.espn.com/apis/site/v2/sports/soccer/${slug}`;
+      let target = null;
+      let ttl = 30 * 1000;
+      if (kind === 'scoreboard') {
+        const dates = u.searchParams.get('dates') || '';
+        target = `${espnSite}/scoreboard?limit=200`;
+        if (/^\d{8}$/.test(dates)) target += `&dates=${dates}`;
+      } else if (kind === 'summary') {
+        const event = u.searchParams.get('event') || '';
+        if (!/^\d+$/.test(event)) return sendJson(res, 400, { error: 'bad event' });
+        target = `${espnSite}/summary?event=${event}`;
+      } else if (kind === 'teams') {
+        target = `${espnSite}/teams`;
+        ttl = 5 * 60 * 1000;
+      } else if (kind === 'standings') {
+        target = `https://cdn.espn.com/core/soccer/standings?xhr=1&league=${slug}`;
+        ttl = 5 * 60 * 1000;
+      } else {
+        return sendJson(res, 404, { error: 'unknown endpoint' });
+      }
+      const text = await cached(`espn:${target}`, ttl, async () => {
+        const r = await fetch(target, {
+          headers: { 'User-Agent': 'ms10-live-server/1.2' },
+        });
+        if (!r.ok) throw new Error(`espn HTTP ${r.status}`);
+        return r.text();
+      });
+      res.writeHead(200, {
+        'Content-Type': 'application/json; charset=utf-8',
+        'Access-Control-Allow-Origin': '*',
+      });
+      return res.end(text);
     }
     if (p.startsWith('/api/')) {
       return sendJson(res, 404, { error: 'unknown endpoint' });
