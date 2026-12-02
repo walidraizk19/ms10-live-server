@@ -233,4 +233,5 @@ const server = http.createServer(async (req, res) => {
 
 server.listen(PORT, () => {
   console.log(`ms10-live-server listening on :${PORT}`);
+  require('./fcm').start();
 });
