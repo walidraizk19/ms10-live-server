@@ -111,8 +111,8 @@ function tag(item, name) {
   return m ? xmlDecode(m[1]).trim() : '';
 }
 
-async function fetchNews(cat) {
-  const q = NEWS_QUERIES[cat] || NEWS_QUERIES.all;
+async function fetchNews(cat, override) {
+  const q = override || NEWS_QUERIES[cat] || NEWS_QUERIES.all;
   const url =
     'https://news.google.com/rss/search?q=' +
     encodeURIComponent(q) +
@@ -208,8 +208,10 @@ const server = http.createServer(async (req, res) => {
     }
     if (p === '/api/news') {
       const cat = u.searchParams.get('cat') || 'all';
-      const data = await cached(`news:${cat}`, 10 * 60 * 1000, () =>
-        fetchNews(cat)
+      let q = (u.searchParams.get('q') || '').slice(0, 100).replace(/[<>&"]/g, '');
+      const key = q ? `news:q:${q}` : `news:${cat}`;
+      const data = await cached(key, 10 * 60 * 1000, () =>
+        fetchNews(cat, q || null)
       );
       return sendJson(res, 200, data);
     }
