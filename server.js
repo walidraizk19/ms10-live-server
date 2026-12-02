@@ -363,6 +363,15 @@ const server = http.createServer(async (req, res) => {
           target = `https://cdn.espn.com/core/soccer/standings?xhr=1&league=${slug}`;
         }
         ttl = 5 * 60 * 1000;
+      } else if (kind === 'teamSchedule') {
+        // A team's season matches within this competition (league vs cup,
+        // whichever slug is passed). Cached 5 minutes like standings.
+        const team = u.searchParams.get('team') || '';
+        if (!/^\d+$/.test(team)) {
+          return sendJson(res, 400, { error: 'bad team id' });
+        }
+        target = `${espnSite}/teams/${team}/schedule`;
+        ttl = 5 * 60 * 1000;
       } else if (kind === 'scorers') {
         // Season top scorer per team: ESPN roster + per-athlete core
         // statistics, aggregated server-side and cached 12h per team.
