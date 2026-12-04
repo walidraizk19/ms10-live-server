@@ -629,7 +629,7 @@ const server = http.createServer(async (req, res) => {
       const okSport = ['soccer', 'basketball', 'tennis'].includes(sport);
       const okSlug =
         (sport === 'soccer'
-          ? /^[a-z]{2,5}\.[0-9a-z]+$/.test(slug)
+          ? /^[a-z]{2,5}\.[0-9a-z_.]+$/.test(slug)
           : /^[a-z0-9-]{2,30}$/.test(slug)) && slug.length <= 30;
       if (!okSport || !okSlug) {
         return sendJson(res, 400, { error: 'bad slug or sport' });
