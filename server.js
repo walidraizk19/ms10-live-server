@@ -162,6 +162,81 @@ async function egyptMatches() {
   return { matches: [...live, ...pre, ...post], source: 'thesportsdb' };
 }
 
+
+// ---------- Club bio (Wikipedia + Wikidata, free) ----------
+const WIKI_UA = { 'User-Agent': 'ms10-live-server/1.5 (club bio; github.com/walidraizk19/ms10-live)' };
+async function wikiJson(url) {
+  const r = await fetch(url, { headers: WIKI_UA });
+  if (!r.ok) throw new Error(`wiki HTTP ${r.status}`);
+  return r.json();
+}
+function stripTags(h) {
+  return h.replace(/<style[\s\S]*?<\/style>/g, '').replace(/<sup[\s\S]*?<\/sup>/g, '').replace(/<[^>]+>/g, '')
+    .replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&').replace(/&#160;/g, ' ').replace(/&#91;|&#93;/g, '').replace(/\s+/g, ' ').trim();
+}
+async function clubHonours(title) {
+  try {
+    const secs = await wikiJson(`https://en.wikipedia.org/w/api.php?action=parse&prop=sections&format=json&page=${encodeURIComponent(title)}`);
+    const sec = (secs.parse.sections || []).find((x) => /^(Honou?rs|Trophies)$/i.test(x.line));
+    if (!sec) return [];
+    const j = await wikiJson(`https://en.wikipedia.org/w/api.php?action=parse&prop=text&format=json&section=${sec.index}&page=${encodeURIComponent(title)}`);
+    const html = j.parse.text['*'];
+    const out = [];
+    for (const row of html.match(/<tr[\s\S]*?<\/tr>/g) || []) {
+      const cells = (row.match(/<t[hd][\s\S]*?<\/t[hd]>/g) || []).map(stripTags);
+      if (cells.length < 2) continue;
+      const n = parseInt(cells[1], 10);
+      if (!cells[0] || !/^\d{1,3}$/.test(cells[1]) || !(n > 0)) continue;
+      if (/^(competition|total)/i.test(cells[0])) continue;
+      out.push({ name: cells[0].slice(0, 60), count: n });
+      if (out.length >= 14) break;
+    }
+    return out;
+  } catch (_) {
+    return [];
+  }
+}
+async function clubBio(name) {
+  const miss = { bio: null };
+  const toks = name.toLowerCase().replace(/[^a-z0-9\u00c0-\u024f ]/g, ' ').split(' ').filter((t) => t.length > 2 && !['club', 'the', 'football'].includes(t));
+  const sr = await wikiJson(`https://en.wikipedia.org/w/api.php?action=query&list=search&srsearch=${encodeURIComponent(name + ' football club')}&srlimit=4&format=json`);
+  let title = null;
+  for (const hit of sr.query.search || []) {
+    const tl = hit.title.toLowerCase();
+    if (toks.length && toks.every((t) => tl.includes(t)) && /football|soccer|f\.c\.|\bfc\b|\bsc\b|club|a\.f\.c/i.test(hit.title + ' ' + hit.snippet)) { title = hit.title; break; }
+  }
+  if (!title) return miss;
+  const p = await wikiJson(`https://en.wikipedia.org/w/api.php?action=query&prop=pageprops|extracts|langlinks&ppprop=wikibase_item&exintro=1&explaintext=1&lllang=ar&lllimit=1&redirects=1&titles=${encodeURIComponent(title)}&format=json`);
+  const pg = Object.values(p.query.pages)[0];
+  const wid = pg.pageprops && pg.pageprops.wikibase_item;
+  const arTitle = pg.langlinks && pg.langlinks[0] && pg.langlinks[0]['*'];
+  if (!wid || !arTitle) return miss;
+  if (!/football|soccer/i.test(pg.extract || '')) return miss;
+  const ent = await wikiJson(`https://www.wikidata.org/w/api.php?action=wbgetentities&ids=${wid}&props=claims&format=json`);
+  const cl = ent.entities[wid].claims || {};
+  const inc = (((cl.P571 || [])[0] || {}).mainsnak || {}).datavalue;
+  const m = inc && /^\+(\d{4})-(\d\d)-(\d\d)/.exec(inc.value.time);
+  if (!m) return miss;
+  const prec = inc.value.precision;
+  const founded = { year: +m[1], month: prec >= 10 ? +m[2] : 0, day: prec >= 11 ? +m[3] : 0 };
+  const fids = (cl.P112 || []).map((c) => c.mainsnak.datavalue && c.mainsnak.datavalue.value.id).filter(Boolean);
+  let founders = [];
+  if (fids.length && fids.length <= 3) {
+    const lab = await wikiJson(`https://www.wikidata.org/w/api.php?action=wbgetentities&ids=${fids.join('|')}&props=labels&languages=ar|en&format=json`);
+    founders = fids.map((id) => { const l = (lab.entities[id] || {}).labels || {}; return (l.ar || l.en || {}).value; }).filter(Boolean);
+  }
+  const ar = await wikiJson(`https://ar.wikipedia.org/w/api.php?action=query&prop=extracts&exintro=1&explaintext=1&redirects=1&titles=${encodeURIComponent(arTitle)}&format=json`);
+  const apg = Object.values(ar.query.pages)[0];
+  let text = ((apg && apg.extract) || '').replace(/\n+/g, '\n').trim();
+  if (text.length < 200) return miss;
+  if (text.length > 1400) {
+    const cut = text.slice(0, 1400);
+    text = cut.slice(0, Math.max(cut.lastIndexOf('.'), cut.lastIndexOf('\n'))) || cut;
+  }
+  const honours = []; // Wikipedia honours tables parse incompletely (rowspans): not shown
+  return { bio: { text, founded, founders, honours, nameAr: arTitle, source: 'Wikipedia / Wikidata' } };
+}
+
 // ---------- Google News RSS ----------
 const NEWS_QUERIES = {
   all: 'كرة القدم',
@@ -410,6 +485,138 @@ const server = http.createServer(async (req, res) => {
     if (p === '/api/egypt/live') {
       const data = await cached('egy:live', 3 * 60 * 1000, egyptMatches);
       return sendJson(res, 200, data);
+    }
+    if (p === '/api/club/bio') {
+      if (process.env.CLUB_BIO !== '1') return sendJson(res, 404, { error: 'disabled' });
+      const name = (u.searchParams.get('name') || '').trim().slice(0, 60);
+      if (name.length < 2) return sendJson(res, 400, { error: 'bad name' });
+      const data = await cached(`bio:${name.toLowerCase()}`, 7 * 24 * 60 * 60 * 1000, () => clubBio(name));
+      return sendJson(res, 200, data);
+    }
+    if (p === '/api/club/search') {
+      const q0 = (u.searchParams.get('q') || '').trim().slice(0, 60).replace(/[<>&"%]/g, '');
+      if (q0.length < 2) return sendJson(res, 200, { items: [] });
+      const data = await cached(`clubsearch3:${q0.toLowerCase()}`, 60 * 60 * 1000, async () => {
+        const espnBest = async (q) => {
+          const r = await fetch(
+            `https://site.web.api.espn.com/apis/common/v3/search?query=${encodeURIComponent(q)}&limit=25&type=team`,
+            { headers: { 'User-Agent': 'ms10-live-server/1.5' } }
+          );
+          if (!r.ok) throw new Error(`search HTTP ${r.status}`);
+          const j = await r.json();
+          const cands = [];
+          for (const it of j.items || []) {
+            if (it.sport !== 'soccer' || it.type !== 'team') continue;
+            const lg = it.defaultLeagueSlug || it.league || '';
+            const nm = it.displayName || '';
+            if (/\.w\./.test(lg) || /women|\bfem|\bladies\b/i.test(nm)) continue;
+            if (/\b(U\d{2}|B|II|III|Reserves?|Youth|Academy)\b\s*$/i.test(nm)) continue;
+            cands.push({ it, lg, nm });
+          }
+          // ESPN relevance order, exact name first, then clubs from a top division
+          const top = (c) => (/^[a-z]{2,5}\.1$/.test(c.lg) ? 0 : 1);
+          const exactish = (c) => (c.nm.toLowerCase() === q.toLowerCase() ? 0 : 1);
+          const best = cands
+            .map((c, i) => ({ c, i }))
+            .sort((x, y) => exactish(x.c) - exactish(y.c) || top(x.c) - top(y.c) || x.i - y.i)[0];
+          return best ? best.c : null;
+        };
+        const norm = (t) => t.toLowerCase().replace(/[^a-z0-9\u00c0-\u024f ]/g, ' ').split(' ').filter((x) => x.length > 2 && !['club', 'the', 'football'].includes(x));
+        const out = (c) => JSON.stringify({ items: c ? [{ id: String(c.it.id), name: c.nm, slug: c.lg, logo: `https://a.espncdn.com/i/teamlogos/soccer/500/${c.it.id}.png` }] : [] });
+        if (!/[\u0600-\u06FF]/.test(q0)) return out(await espnBest(q0));
+        // Arabic query: Arabic Wikipedia search -> English title (follows redirects) -> ESPN
+        const w = await wikiJson(
+          `https://ar.wikipedia.org/w/api.php?action=query&list=search&srsearch=${encodeURIComponent(q0)}&srlimit=4&format=json`
+        );
+        for (const hit of (w.query && w.query.search) || []) {
+          const l = await wikiJson(
+            `https://ar.wikipedia.org/w/api.php?action=query&titles=${encodeURIComponent(hit.title)}&redirects=1&prop=langlinks&lllang=en&lllimit=1&format=json`
+          );
+          const pg = Object.values((l.query && l.query.pages) || {})[0];
+          const en = pg && pg.langlinks && pg.langlinks[0] && pg.langlinks[0]['*'];
+          if (!en) continue;
+          const q = en.replace(/\s*\(.*?\)\s*/g, ' ').replace(/\b(F\.?C\.?|A\.?F\.?C\.?|S\.?C\.?|C\.?F\.?)\b/gi, ' ').replace(/\s+/g, ' ').trim();
+          const c = await espnBest(q);
+          if (c) {
+            const a = norm(q), bt = norm(c.nm);
+            if (a.some((t) => bt.includes(t))) return out(c);
+          }
+        }
+        return out(null);
+      });
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Access-Control-Allow-Origin': '*' });
+      return res.end(data);
+    }
+    if (p === '/api/club') {
+      // One club across competitions: profile + this season's matches in
+      // every requested competition where the club has matches.
+      const id = u.searchParams.get('id') || '';
+      const slugs = (u.searchParams.get('slugs') || '')
+        .split(',').filter((x) => /^[a-z]{2,5}\.[0-9a-z_.]+$/.test(x) && x.length <= 30).slice(0, 45);
+      if (!/^\d+$/.test(id) || !slugs.length) return sendJson(res, 400, { error: 'bad club' });
+      const data = await cached(`club:${id}:${slugs.join(',')}`, 5 * 60 * 1000, async () => {
+        const base = 'https://site.web.api.espn.com/apis/site/v2/sports/soccer';
+        const get = async (url) => {
+          const r = await fetch(url, { headers: { 'User-Agent': 'ms10-live-server/1.4' } });
+          if (!r.ok) return null;
+          return r.json().catch(() => null);
+        };
+        const comps = [];
+        let profile = null;
+        const queue = [...slugs];
+        const workers = Array.from({ length: 8 }, async () => {
+          while (queue.length) {
+            const sl = queue.shift();
+            const j = await get(`${base}/${sl}/teams/${id}/schedule`);
+            if (!j || !Array.isArray(j.events) || !j.events.length) continue;
+            if (!profile && j.team) {
+              profile = {
+                id,
+                name: j.team.displayName || '',
+                logo: j.team.logo || `https://a.espncdn.com/i/teamlogos/soccer/500/${id}.png`,
+                color: j.team.color || '',
+                location: j.team.location || '',
+                standingSummary: j.team.standingSummary || '',
+              };
+            }
+            const events = [];
+            for (const e of j.events) {
+              const c = (e.competitions || [])[0];
+              if (!c) continue;
+              const st = (c.status || e.status || {}).type || {};
+              const side = (ha) => {
+                const t = (c.competitors || []).find((x) => x.homeAway === ha);
+                if (!t) return null;
+                const sc = t.score;
+                return {
+                  id: String((t.team || {}).id || ''),
+                  name: (t.team || {}).displayName || '',
+                  logo: (t.team || {}).logo || (((t.team || {}).logos || [])[0] || {}).href || '',
+                  score: sc && typeof sc === 'object' ? String(sc.displayValue ?? '') : String(sc ?? ''),
+                };
+              };
+              const h = side('home'), a = side('away');
+              if (!h || !a) continue;
+              events.push({
+                id: String(e.id), date: e.date, state: st.state || 'pre',
+                detail: st.shortDetail || '', home: h, away: a,
+                venue: ((c.venue || {}).fullName) || '',
+              });
+            }
+            if (events.length) comps.push({ slug: sl, name: (j.team && j.team.nextEvent) ? '' : '', events });
+          }
+        });
+        await Promise.all(workers);
+        const order = new Map(slugs.map((x, i) => [x, i]));
+        comps.sort((x, y) => order.get(x.slug) - order.get(y.slug));
+        if (!profile) {
+          const t = await get(`${base}/${slugs[0]}/teams/${id}`);
+          if (t && t.team) profile = { id, name: t.team.displayName || '', logo: `https://a.espncdn.com/i/teamlogos/soccer/500/${id}.png`, color: t.team.color || '', location: t.team.location || '', standingSummary: t.team.standingSummary || '' };
+        }
+        return JSON.stringify({ team: profile, competitions: comps });
+      });
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Access-Control-Allow-Origin': '*' });
+      return res.end(data);
     }
     // ESPN proxy: browsers get CORS-blocked on some ESPN responses (cached
     // variants without Access-Control-Allow-Origin), so all app data flows
