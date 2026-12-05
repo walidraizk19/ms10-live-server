@@ -70,21 +70,6 @@ function ensureSchema() {
         created_at INTEGER NOT NULL,
         updated_at INTEGER NOT NULL
       )`);
-      try {
-        await q('ALTER TABLE users ADD COLUMN email_verified INTEGER NOT NULL DEFAULT 0');
-        // Every account that existed before verification shipped is trusted:
-        // its owner is already using it.
-        await q('UPDATE users SET email_verified = 1');
-      } catch (_) {
-        // Column already present.
-      }
-      await q(`CREATE TABLE IF NOT EXISTS email_codes (
-        user_id TEXT PRIMARY KEY,
-        code_hash TEXT NOT NULL,
-        expires_at INTEGER NOT NULL,
-        attempts INTEGER NOT NULL DEFAULT 0,
-        sent_at INTEGER NOT NULL
-      )`);
       await q(`CREATE TABLE IF NOT EXISTS sessions (
         token_hash TEXT PRIMARY KEY,
         user_id TEXT NOT NULL,
@@ -300,223 +285,6 @@ function reply(res, code, obj) {
 
 // ---------- handlers ----------
 
-// ---------- email verification ----------
-
-const VERIFY_TTL_MS = 15 * 60 * 1000;
-const VERIFY_MAX_ATTEMPTS = 6;
-const UNVERIFIED_TTL_MS = 7 * 24 * 60 * 60 * 1000;
-
-function newVerifyCode() {
-  return String(crypto.randomInt(0, 1000000)).padStart(6, '0');
-}
-
-function verifyEmailHtml(code) {
-  return [
-    '<!doctype html><html lang="ar" dir="rtl"><body style="margin:0;background:#0B0C0F;',
-    'font-family:Tahoma,Arial,sans-serif;color:#F5F7FA">',
-    '<div style="max-width:480px;margin:0 auto;padding:28px 22px">',
-    '<div style="font-size:24px;font-weight:bold;letter-spacing:1px;color:#E3C16F">MS10 ',
-    '<span style="font-size:11px;border:1px solid #E3C16F;border-radius:10px;padding:2px 6px;',
-    'vertical-align:middle">LIVE</span></div>',
-    '<p style="font-size:17px;margin:24px 0 8px">أهلاً بيك في MS10 Live</p>',
-    '<p style="color:#9AA3B2;font-size:14px;margin:0 0 18px">',
-    'ده كود تأكيد الإيميل بتاعك. اكتبه في التطبيق عشان نفعّل حسابك.</p>',
-    '<div style="background:#16181D;border:1px solid #2A2E37;border-radius:14px;padding:18px;',
-    'text-align:center;font-size:34px;letter-spacing:8px;font-weight:bold;color:#F5F7FA">',
-    code,
-    '</div>',
-    '<p style="color:#6B7280;font-size:12px;margin:18px 0 0">',
-    'الكود صالح لمدة 15 دقيقة. لو مش إنت اللي طلبت التسجيل، تجاهل الرسالة دي.</p>',
-    '<p style="color:#6B7280;font-size:12px;margin:6px 0 0">MS10 Live</p>',
-    '</div></body></html>',
-  ].join('');
-}
-
-let smtpTransport = null;
-
-/// Gmail SMTP when an app password is configured, otherwise Brevo's HTTP API.
-function mailTransport() {
-  if (smtpTransport !== null) return smtpTransport || null;
-  const user = process.env.GMAIL_USER;
-  const pass = process.env.GMAIL_APP_PASSWORD;
-  if (!user || !pass) {
-    smtpTransport = false;
-    return null;
-  }
-  const nodemailer = require('nodemailer');
-  smtpTransport = nodemailer.createTransport({
-    host: 'smtp.gmail.com',
-    port: 465,
-    secure: true,
-    auth: { user, pass },
-  });
-  return smtpTransport;
-}
-
-/// Sends the 6-digit code: Gmail SMTP when configured, else Brevo's HTTP API.
-async function sendVerificationEmail(email, code) {
-  const subject = 'كود تأكيد حسابك في MS10 Live';
-  const text = `MS10 Live\n\nكود تأكيد الإيميل بتاعك: ${code}\nالكود صالح لمدة 15 دقيقة.`;
-  const html = verifyEmailHtml(code);
-
-  const transport = mailTransport();
-  if (transport) {
-    const user = process.env.GMAIL_USER;
-    try {
-      await transport.sendMail({
-        from: `"MS10 Live" <${user}>`,
-        to: email,
-        subject,
-        text,
-        html,
-      });
-      return true;
-    } catch (e) {
-      console.log('[verify] smtp send failed', String(e.message).slice(0, 200));
-      return false;
-    }
-  }
-
-  const key = process.env.BREVO_API_KEY;
-  const from = process.env.MAIL_FROM || 'walidraizk19@gmail.com';
-  if (!key) {
-    console.log('[verify] no mail transport configured; nothing sent');
-    return false;
-  }
-  try {
-    const r = await fetch('https://api.brevo.com/v3/smtp/email', {
-      method: 'POST',
-      headers: {
-        'api-key': key,
-        'content-type': 'application/json',
-        accept: 'application/json',
-      },
-      body: JSON.stringify({
-        sender: { name: 'MS10 Live', email: from },
-        to: [{ email }],
-        subject,
-        htmlContent: html,
-        textContent: text,
-      }),
-    });
-    if (!r.ok) {
-      const t = await r.text().catch(() => '');
-      console.log('[verify] send failed', r.status, String(t).slice(0, 300));
-      return false;
-    }
-    return true;
-  } catch (e) {
-    console.log('[verify] send error', String(e.message).slice(0, 200));
-    return false;
-  }
-}
-
-async function issueCode(userId, email) {
-  const code = newVerifyCode();
-  const now = Date.now();
-  await q(
-    'INSERT INTO email_codes (user_id, code_hash, expires_at, attempts, sent_at) VALUES (?, ?, ?, 0, ?) ' +
-      'ON CONFLICT(user_id) DO UPDATE SET code_hash = excluded.code_hash, ' +
-      'expires_at = excluded.expires_at, attempts = 0, sent_at = excluded.sent_at',
-    [userId, sha256(code), now + VERIFY_TTL_MS, now],
-  );
-  return sendVerificationEmail(email, code);
-}
-
-/// Unconfirmed accounts do not pile up: they are dropped after a week.
-async function purgeStaleUnverified() {
-  const cutoff = Date.now() - UNVERIFIED_TTL_MS;
-  try {
-    await q(
-      'DELETE FROM email_codes WHERE user_id IN (SELECT id FROM users WHERE email_verified = 0 AND created_at < ?)',
-      [cutoff],
-    );
-    await q(
-      'DELETE FROM sessions WHERE user_id IN (SELECT id FROM users WHERE email_verified = 0 AND created_at < ?)',
-      [cutoff],
-    );
-    await q('DELETE FROM users WHERE email_verified = 0 AND created_at < ?', [cutoff]);
-  } catch (e) {
-    console.log('[verify] purge failed', String(e.message).slice(0, 160));
-  }
-}
-
-async function verifySignup(req, res) {
-  const ip = clientIp(req);
-  if (!rateLimit(`verify:${ip}`, 40, 15 * 60 * 1000)) {
-    return reply(res, 429, { error: 'rate_limited' });
-  }
-  const body = await readBody(req);
-  const email = normEmail(body.email);
-  const code = String(body.code || '').replace(/\D/g, '').slice(0, 6);
-  if (!EMAIL_RE.test(email) || code.length !== 6) {
-    return reply(res, 400, { error: 'bad_code' });
-  }
-  const r = await q(
-    'SELECT id, email, name, fav, email_verified FROM users WHERE email = ?',
-    [email],
-  );
-  if (!r.rows.length) return reply(res, 400, { error: 'bad_code' });
-  const [id, mail, name, fav, verified] = r.rows[0];
-  let favorites = [];
-  try {
-    favorites = JSON.parse(fav || '[]');
-  } catch (_) {
-    favorites = [];
-  }
-  if (Number(verified) === 1) {
-    const t0 = await createSession(id);
-    return reply(res, 200, { token: t0, user: { id, email: mail, name, favorites } });
-  }
-  const c = await q(
-    'SELECT code_hash, expires_at, attempts FROM email_codes WHERE user_id = ?',
-    [id],
-  );
-  if (!c.rows.length) return reply(res, 400, { error: 'code_expired' });
-  const [hash, expires, tries] = c.rows[0];
-  if (Number(tries) >= VERIFY_MAX_ATTEMPTS) {
-    return reply(res, 429, { error: 'too_many_attempts' });
-  }
-  if (Date.now() > Number(expires)) return reply(res, 400, { error: 'code_expired' });
-  if (sha256(code) !== hash) {
-    await q('UPDATE email_codes SET attempts = attempts + 1 WHERE user_id = ?', [id]);
-    return reply(res, 400, { error: 'bad_code' });
-  }
-  const rc = newRecoveryCode();
-  await q('UPDATE users SET email_verified = 1, rc = ?, updated_at = ? WHERE id = ?', [
-    sha256(normCode(rc)),
-    Date.now(),
-    id,
-  ]);
-  await q('DELETE FROM email_codes WHERE user_id = ?', [id]);
-  const token = await createSession(id);
-  return reply(res, 200, {
-    token,
-    recovery_code: rc,
-    user: { id, email: mail, name, favorites },
-  });
-}
-
-async function resendVerification(req, res) {
-  const ip = clientIp(req);
-  const body = await readBody(req);
-  const email = normEmail(body.email);
-  if (!EMAIL_RE.test(email)) return reply(res, 400, { error: 'bad_email' });
-  // Same answer whether or not the account exists.
-  if (
-    !rateLimit(`resend:ip:${ip}`, 10, 60 * 60 * 1000) ||
-    !rateLimit(`resend:${email}`, 5, 60 * 60 * 1000) ||
-    !rateLimit(`resend:gap:${email}`, 1, 60 * 1000)
-  ) {
-    return reply(res, 429, { error: 'rate_limited' });
-  }
-  const r = await q('SELECT id, email_verified FROM users WHERE email = ?', [email]);
-  if (r.rows.length && Number(r.rows[0][1]) !== 1) {
-    await issueCode(r.rows[0][0], email);
-  }
-  return reply(res, 200, { ok: true });
-}
-
 async function signup(req, res, u) {
   const ip = clientIp(req);
   if (!rateLimit(`signup:${ip}`, 8, 60 * 60 * 1000)) {
@@ -535,38 +303,27 @@ async function signup(req, res, u) {
   const exists = await q('SELECT id FROM users WHERE email = ?', [email]);
   if (exists.rows.length) return reply(res, 409, { error: 'email_taken' });
 
-  await purgeStaleUnverified();
   const now = Date.now();
   const id = newId();
+  const rc = newRecoveryCode();
   try {
     await q(
       'INSERT INTO users (id, email, name, pw, fav, rc, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
-      [id, email, name, hashPassword(password), '[]', null, now, now],
+      [id, email, name, hashPassword(password), '[]', sha256(normCode(rc)), now, now],
     );
   } catch (e) {
     if (/UNIQUE/i.test(String(e.message))) {
-      const again = await q('SELECT id, email_verified FROM users WHERE email = ?', [email]);
-      // An unconfirmed leftover from an abandoned signup: let them try again.
-      if (again.rows.length && Number(again.rows[0][1]) !== 1) {
-        const uid = again.rows[0][0];
-        await q('UPDATE users SET name = ?, pw = ?, updated_at = ? WHERE id = ?', [
-          name,
-          hashPassword(password),
-          now,
-          uid,
-        ]);
-        const sentAgain = await issueCode(uid, email);
-        clearRate(`login:${ip}:${email}`);
-        return reply(res, 201, { pending: true, email, mail_sent: sentAgain });
-      }
       return reply(res, 409, { error: 'email_taken' });
     }
     throw e;
   }
-  // The account exists but stays unusable until the address is confirmed.
-  const sent = await issueCode(id, email);
+  const token = await createSession(id);
   clearRate(`login:${ip}:${email}`);
-  return reply(res, 201, { pending: true, email, mail_sent: sent });
+  return reply(res, 201, {
+    token,
+    recovery_code: rc,
+    user: { id, email, name, favorites: [] },
+  });
 }
 
 async function login(req, res) {
@@ -582,22 +339,15 @@ async function login(req, res) {
   if (!rateLimit(kIp, 40, 15 * 60 * 1000) || !rateLimit(kPair, 10, 15 * 60 * 1000)) {
     return reply(res, 429, { error: 'rate_limited' });
   }
-  const r = await q(
-    'SELECT id, email, name, pw, fav, email_verified FROM users WHERE email = ?',
-    [email],
-  );
+  const r = await q('SELECT id, email, name, pw, fav FROM users WHERE email = ?', [email]);
   if (!r.rows.length) {
     // Same work as a real check so timing does not reveal which emails exist.
     verifyPassword(password, 'scrypt$16384$8$1$AAAAAAAAAAAAAAAAAAAAAA$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA');
     return reply(res, 401, { error: 'bad_credentials' });
   }
-  const [id, mail, name, pw, fav, verified] = r.rows[0];
+  const [id, mail, name, pw, fav] = r.rows[0];
   if (!verifyPassword(password, pw)) {
     return reply(res, 401, { error: 'bad_credentials' });
-  }
-  if (Number(verified) !== 1) {
-    // Right password, unconfirmed address: the app sends them to the code screen.
-    return reply(res, 403, { error: 'email_unverified', email: mail });
   }
   clearRate(kPair);
   let favorites = [];
@@ -762,8 +512,6 @@ async function linkOrCreate(provider, prof) {
       if (!/UNIQUE|PRIMARY/i.test(String(e.message))) throw e;
     }
   }
-  // A provider sign-in proves the address, so those accounts skip the code.
-  await q('UPDATE users SET email_verified = 1 WHERE id = ?', [userId]);
   const token = await createSession(userId);
   return { token, user_id: userId };
 }
@@ -883,8 +631,6 @@ async function handle(req, res, u, p) {
   const route = p.slice('/api/auth/'.length).replace(/\/+$/, '');
   if (route === 'signup' && req.method === 'POST') return signup(req, res, u);
   if (route === 'login' && req.method === 'POST') return login(req, res);
-  if (route === 'verify' && req.method === 'POST') return verifySignup(req, res);
-  if (route === 'resend' && req.method === 'POST') return resendVerification(req, res);
   if (route === 'logout' && req.method === 'POST') return logout(req, res);
   if (route === 'recover' && req.method === 'POST') return recover(req, res);
   if (route === 'password' && req.method === 'POST') return changePassword(req, res);
