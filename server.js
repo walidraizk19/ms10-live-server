@@ -227,7 +227,11 @@ async function clubBio(name) {
   let title = null;
   for (const hit of sr.query.search || []) {
     const tl = hit.title.toLowerCase();
-    if (toks.length && toks.every((t) => tl.includes(t)) && /football|soccer|f\.c\.|\bfc\b|\bsc\b|club|a\.f\.c/i.test(hit.title + ' ' + hit.snippet)) { title = hit.title; break; }
+    // Some clubs' titles carry no club word at all (Borussia Dortmund, Bayer 04
+    // Leverkusen), so accept the top hit when it is not obviously the wrong page.
+    const looksClub = /football|soccer|f\.c\.|\bfc\b|\bsc\b|club|a\.f\.c/i.test(hit.title + ' ' + hit.snippet);
+    const topHitOk = hit === sr.query.search[0] && !/season|\bin\b|women|\bII\b|\d{4}/i.test(hit.title);
+    if (toks.length && toks.every((t) => tl.includes(t)) && (looksClub || topHitOk)) { title = hit.title; break; }
   }
   if (!title) return miss;
   const p = await wikiJson(`https://en.wikipedia.org/w/api.php?action=query&prop=pageprops|extracts|langlinks&ppprop=wikibase_item&exintro=1&explaintext=1&lllang=ar&lllimit=1&redirects=1&titles=${encodeURIComponent(title)}&format=json`);
