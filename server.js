@@ -426,7 +426,9 @@ function serveStatic(req, res, pathname) {
     const revalidate =
       base === 'index.html' || base === 'flutter_bootstrap.js' || base === 'main.dart.js' ||
       base === 'flutter_service_worker.js' || base === 'version.json';
-    if (etag && revalidate && req.headers['if-none-match'] === etag) {
+    const inm = String(req.headers['if-none-match'] || '').replace(/^W\//, '');
+    const etStrong = String(etag || '').replace(/^W\//, '');
+    if (etStrong && revalidate && inm === etStrong) {
       res.writeHead(304, { ETag: etag, 'Cache-Control': 'no-cache' });
       return res.end();
     }
