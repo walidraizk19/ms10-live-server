@@ -548,6 +548,7 @@ function cairoToIso(dateLine, timeLine) {
   })();
   return new Date(guess - off * 3600 * 1000).toISOString();
 }
+const { parseMatch: koraParseMatch } = require('./kora_match.js');
 const KORA_SKIP_COMP = /أبطال أفريقيا|أبطال إفريقيا|الكونفدرالية|الاتحاد الأفريقي|السوبر الأفريقي|جامبر/;
 async function koraChampLogo(cid) {
   try {
@@ -965,6 +966,18 @@ const server = http.createServer(async (req, res) => {
       if (u.searchParams.get('probe') === '1') {
         try { const h = await koraGet('https://koraplus.com/Team/TeamMatchesList?teamId=3114&status=upcoming&page=1&pageSize=5'); return sendJson(res, 200, { ok: true, bytes: h.length, matches: (h.match(/<article class="match"/g) || []).length }); }
         catch (e) { return sendJson(res, 200, { ok: false, error: String(e.message || e) }); }
+      }
+      const kmid = (u.searchParams.get('match') || '').replace(/[^0-9]/g, '').slice(0, 12);
+      if (kmid) {
+        try {
+          const cur = await cached(`koramatch1:${kmid}`, 60 * 1000, async () => {
+            const html = await koraGet(`https://koraplus.com/MatchDetails/${kmid}/m`);
+            const m = koraParseMatch(html);
+            if (!m.home.id) throw new Error('match page not recognised');
+            return m;
+          });
+          return sendJson(res, 200, cur);
+        } catch (e) { return sendJson(res, 200, { error: String(e.message || e) }); }
       }
       const nameAr = (u.searchParams.get('nameAr') || '').slice(0, 60);
       const t = koraFindTeam(nameAr);
