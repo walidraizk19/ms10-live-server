@@ -1253,7 +1253,10 @@ const server = http.createServer(async (req, res) => {
       }
       const espnSite = `https://site.web.api.espn.com/apis/site/v2/sports/${sport}/${slug}`;
       let target = null;
-      let ttl = 30 * 1000;
+      // Live scores were being served up to 30s stale on top of the app's own
+      // refresh. Live payloads now cache 3s; the slow-moving kinds below
+      // override this with their own longer TTL.
+      let ttl = 3 * 1000;
       if (kind === 'scoreboard') {
         const dates = u.searchParams.get('dates') || '';
         target = `${espnSite}/scoreboard?limit=200`;
