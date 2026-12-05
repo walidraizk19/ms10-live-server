@@ -164,6 +164,48 @@ async function egyptMatches() {
 
 
 // ---------- Club bio (Wikipedia + Wikidata, free) ----------
+
+// Curated Arabic bios for the clubs we cover, shipped as club_bios.json. They
+// answer instantly and cover the Egyptian clubs whose Wikipedia intros are too
+// short to pass the live path's length check.
+const STATIC_BIOS = (() => {
+  const map = new Map();
+  try {
+    const raw = JSON.parse(fs.readFileSync(path.join(__dirname, 'club_bios.json'), 'utf8'));
+    for (const [key, val] of Object.entries(raw)) {
+      if (!val || !val.text) continue;
+      map.set(bioKeyFor(key), val);
+      if (val.name) map.set(bioKeyFor(val.name), val);
+    }
+  } catch (e) {
+    console.log('[bio] club_bios.json unavailable', String(e.message).slice(0, 120));
+  }
+  return map;
+})();
+
+/// Normalises a club name so "Al Ahly", "AL AHLY SC" and "الأهلي" match one key.
+function bioKeyFor(name) {
+  return String(name || '')
+    .toLowerCase()
+    .replace(/[\u0623\u0625\u0622]/g, '\u0627')
+    .replace(/\u0649/g, '\u064a')
+    .replace(/\u0629/g, '\u0647')
+    .replace(/[\u064B-\u065F\u0670\u0640]/g, '')
+    .replace(/[^a-z0-9\u0600-\u06FF ]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/// Tries the exact key, then the name with a trailing club word dropped.
+function staticBioFor(name) {
+  const key = bioKeyFor(name);
+  if (!key) return null;
+  const hit = STATIC_BIOS.get(key);
+  if (hit) return hit;
+  const trimmed = key.replace(/\s+(fc|sc|cf|ac|afc|club|football|sporting|sport|team)$/, '').trim();
+  return (trimmed && STATIC_BIOS.get(trimmed)) || null;
+}
+
 const WIKI_UA = { 'User-Agent': 'ms10-live-server/1.5 (club bio; github.com/walidraizk19/ms10-live)' };
 async function wikiJson(url) {
   const r = await fetch(url, { headers: WIKI_UA });
@@ -954,7 +996,7 @@ const server = http.createServer(async (req, res) => {
       if (name.length < 2) return sendJson(res, 400, { error: 'bad name' });
       // Cache policy: a real bio is stable for a week, but a miss is often just
       // a Wikipedia rate-limit blip on our shared egress IP, so retry misses soon.
-      const staticBio = STATIC_BIOS.get(bioKeyFor(name));
+      const staticBio = staticBioFor(name);
       if (staticBio) return sendJson(res, 200, { bio: bioOut(staticBio) });
       const bioKey = `bio:${name.toLowerCase()}`;
       const bioHit = cache.get(bioKey);
