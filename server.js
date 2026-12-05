@@ -1362,6 +1362,23 @@ const server = http.createServer(async (req, res) => {
       });
       return res.end(text);
     }
+    if (p === '/api/live365') {
+      // 365Scores live state for a fixture, resolved from the team names and
+      // kickoff we already know. Read-only; ESPN stays the fallback.
+      const home = u.searchParams.get('home') || '';
+      const away = u.searchParams.get('away') || '';
+      const start = u.searchParams.get('start') || '';
+      if (!home || !away) {
+        return sendJson(res, 400, { ok: false, error: 'bad fixture' });
+      }
+      try {
+        const s365live = require('./s365live.js');
+        const out = await s365live.stateFor(home, away, start);
+        return sendJson(res, out.ok ? 200 : 404, out);
+      } catch (e) {
+        return sendJson(res, 502, { ok: false, error: String(e.message || e) });
+      }
+    }
     if (p === '/api/s365/squad') {
       const home = u.searchParams.get('home') || '';
       const away = u.searchParams.get('away') || '';
