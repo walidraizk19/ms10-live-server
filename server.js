@@ -1345,6 +1345,7 @@ const server = http.createServer(async (req, res) => {
         res.writeHead(200, {
           'Content-Type': img.type,
           'Cache-Control': 'public, max-age=86400',
+          'Access-Control-Allow-Origin': '*',
         });
         return res.end(img.buf);
       } catch (e) {
