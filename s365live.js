@@ -105,10 +105,22 @@ async function resolve(home, away, startUtc) {
     try {
       const cur = await getJson(
         `${API}/games/current/?appTypeId=5&langId=1&sports=1`);
+      // Match on ids first, then on names: the competitor search can land on
+      // a different club with a similar name (a B team, a women's side).
+      const wantH = norm(home);
+      const wantA = norm(away);
+      const nameHit = (x, want) => {
+        const n = norm(x);
+        return n === want || n.includes(want) || want.includes(n);
+      };
       pairs = (cur.games || []).filter((g) => {
         const h = g.homeCompetitor && g.homeCompetitor.id;
         const a = g.awayCompetitor && g.awayCompetitor.id;
-        return (h === hid && a === aid) || (h === aid && a === hid);
+        if ((h === hid && a === aid) || (h === aid && a === hid)) return true;
+        const hn = g.homeCompetitor && g.homeCompetitor.name;
+        const an = g.awayCompetitor && g.awayCompetitor.name;
+        return (nameHit(hn, wantH) && nameHit(an, wantA)) ||
+          (nameHit(hn, wantA) && nameHit(an, wantH));
       });
     } catch (_) {}
   }
