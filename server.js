@@ -840,7 +840,8 @@ const SCORER_STATS = {
   },
 };
 
-async function topScorer(sport, slug, teamId) {
+/** Season totals for every athlete on a team's roster (cached by caller). */
+async function rosterStats(sport, slug, teamId) {
   const conf = SCORER_STATS[sport] || SCORER_STATS.soccer;
   const ua = { 'User-Agent': 'ms10-live-server/1.2' };
   const r = await fetch(
@@ -876,6 +877,16 @@ async function topScorer(sport, slug, teamId) {
   );
   const valid = rows.filter((x) => x && x.name);
   if (!valid.length) return null;
+  return {
+    rows: valid,
+    teamName: (roster.team && roster.team.displayName) || '',
+  };
+}
+
+async function topScorer(sport, slug, teamId) {
+  const res = await rosterStats(sport, slug, teamId);
+  if (!res || !res.rows.length) return null;
+  const valid = res.rows;
   valid.sort(
     (x, y) => y.goals - x.goals || y.assists - x.assists || y.apps - x.apps
   );
@@ -885,8 +896,7 @@ async function topScorer(sport, slug, teamId) {
   best.photo = `https://a.espncdn.com/i/headshots/${photoSport}/players/full/${best.id}.png`;
   if (sport === 'soccer') {
     // ESPN soccer headshots are mostly 404; prefer a TheSportsDB cutout.
-    const teamName = (roster.team && roster.team.displayName) || '';
-    const tsdb = await tsdbPhoto(best.name, teamName);
+    const tsdb = await tsdbPhoto(best.name, res.teamName);
     if (tsdb) best.photo = tsdb;
   }
   return best;
@@ -1263,51 +1273,28 @@ const server = http.createServer(async (req, res) => {
         }
         ttl = 5 * 60 * 1000;
       } else if (kind === 'seasonStats') {
-        // Season totals per athlete (goals, assists, games) from ESPN's core
-        // API. Batched so one screen is one request; each player cached 6h.
-        const ids = (u.searchParams.get('ids') || '')
+        // Season totals for both squads, keyed by athlete id. Reuses the same
+        // roster+core-statistics pass as the top scorer, cached 12h per team.
+        const teams = (u.searchParams.get('teams') || '')
           .split(',')
           .map((s) => s.trim())
           .filter((s) => /^[0-9]{1,12}$/.test(s))
-          .slice(0, 40);
-        if (!ids.length) return sendJson(res, 400, { error: 'bad ids' });
-        const out = {};
-        const queue = [...ids];
-        const workers = Array.from({ length: 6 }, async () => {
-          while (queue.length) {
-            const id = queue.shift();
-            const key = `season:${slug}:${id}`;
-            const hit = cache.get(key);
-            if (hit && Date.now() - hit.t < hit.ttl) {
-              out[id] = hit.data;
-              continue;
+          .slice(0, 4);
+        if (!teams.length) return sendJson(res, 400, { error: 'bad teams' });
+        const byId = {};
+        await Promise.all(
+          teams.map(async (t) => {
+            const res = await cached(
+              `season3:${sport}:${slug}:${t}`,
+              12 * 60 * 60 * 1000,
+              () => rosterStats(sport, slug, t)
+            ).catch(() => null);
+            for (const row of (res && res.rows) || []) {
+              byId[row.id] = { goals: row.goals, assists: row.assists, apps: row.apps };
             }
-            try {
-              const r = await fetch(
-                `https://sports.core.api.espn.com/v2/sports/soccer/leagues/${slug}/athletes/${id}/statistics`,
-                { headers: { 'User-Agent': 'Mozilla/5.0 (compatible; MS10Live/1.0)' } });
-              if (!r.ok) { out[id] = null; continue; }
-              const d = await r.json();
-              const st = {};
-              for (const cat of (d.splits && d.splits.categories) || []) {
-                for (const x of cat.stats || []) {
-                  if (x && x.name) st[x.name] = x.value;
-                }
-              }
-              const value = {
-                goals: Number(st.goals || 0),
-                assists: Number(st.assists || 0),
-                apps: Number(st.appearances || 0),
-              };
-              cache.set(key, { t: Date.now(), ttl: 6 * 60 * 60 * 1000, data: value });
-              out[id] = value;
-            } catch (_) {
-              out[id] = null;
-            }
-          }
-        });
-        await Promise.all(workers);
-        return sendJson(res, 200, { stats: out });
+          })
+        );
+        return sendJson(res, 200, { stats: byId });
       } else if (kind === 'playerPhotos') {
         // Batch player photos (lineup, H2H cards): one app call, server
         // fans out to TheSportsDB with a 24h per-player cache.
