@@ -416,10 +416,26 @@ function serveStatic(req, res, pathname) {
       res.writeHead(404);
       return res.end('not found');
     }
-    res.writeHead(200, {
+    // Entry points keep the same file name across deploys, so a day-long cache
+    // served stale app code after a release. Those revalidate (304 when
+    // unchanged); hashed assets stay cached.
+    let st = null;
+    try { st = fs.statSync(fp); } catch (_) {}
+    const etag = st ? `"${st.size.toString(16)}-${Math.round(st.mtimeMs).toString(16)}"` : null;
+    const base = path.basename(fp);
+    const revalidate =
+      base === 'index.html' || base === 'flutter_bootstrap.js' || base === 'main.dart.js' ||
+      base === 'flutter_service_worker.js' || base === 'version.json';
+    if (etag && revalidate && req.headers['if-none-match'] === etag) {
+      res.writeHead(304, { ETag: etag, 'Cache-Control': 'no-cache' });
+      return res.end();
+    }
+    const headers = {
       'Content-Type': MIME[path.extname(fp)] || 'application/octet-stream',
-      'Cache-Control': fp.endsWith('index.html') ? 'no-cache' : 'public, max-age=86400',
-    });
+      'Cache-Control': revalidate ? 'no-cache' : 'public, max-age=86400',
+    };
+    if (etag) headers.ETag = etag;
+    res.writeHead(200, headers);
     res.end(data);
   });
 }
