@@ -31041,7 +31041,7 @@ q=A.q(f,f)
 s=1
 break}p=4
 s=7
-return A.n(A.eK(A.cf("https://ms10-live-server.onrender.com/api/espn/s365/squad?home="+A.eZ(2,a0,B.M,!1)+"&away="+A.eZ(2,a1,B.M,!1),0,null),null).es(B.Ph),$async$arl)
+return A.n(A.eK(A.cf("https://ms10-live-server.onrender.com/api/s365/squad?home="+A.eZ(2,a0,B.M,!1)+"&away="+A.eZ(2,a1,B.M,!1),0,null),null).es(B.Ph),$async$arl)
 case 7:n=a3
 if(n.b!==200){f=t.N
 q=A.q(f,f)
@@ -31057,7 +31057,7 @@ e=J.be(k,"name")
 j=J.ao(e==null?"":e)
 i=J.be(k,"athleteId")
 if(J.cy(j)===0||i==null)continue
-h="https://ms10-live-server.onrender.com/api/espn/photo365?id="+A.j(i)
+h="https://ms10-live-server.onrender.com/api/photo365?id="+A.j(i)
 for(e=A.aU2(j),d=e.length,c=0;c<e.length;e.length===d||(0,A.A)(e),++c){g=e[c]
 l.bv(g,new A.arm(h))}}q=l
 s=1
