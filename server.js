@@ -266,6 +266,154 @@ async function clubBio(name) {
 }
 
 
+// ---------- Club coach (Wikidata P286 "head coach", current = no end date) ----------
+async function clubCoach(name) {
+  const toks = name.toLowerCase().replace(/[^a-z0-9\u00c0-\u024f ]/g, ' ').split(' ').filter((t) => t.length > 2 && !['club', 'the', 'football'].includes(t));
+  const sr = await wikiJson(`https://en.wikipedia.org/w/api.php?action=query&list=search&srsearch=${encodeURIComponent(name + ' football club')}&srlimit=4&format=json`);
+  let title = null;
+  for (const hit of sr.query.search || []) {
+    const tl = hit.title.toLowerCase();
+    if (toks.length && toks.every((t) => tl.includes(t)) && !/season|\bin\b|women|\bII\b|\d{4}/i.test(hit.title)) { title = hit.title; break; }
+  }
+  if (!title) return { coach: null };
+  const p = await wikiJson(`https://en.wikipedia.org/w/api.php?action=query&prop=pageprops&ppprop=wikibase_item&redirects=1&titles=${encodeURIComponent(title)}&format=json`);
+  const wid = (Object.values(p.query.pages)[0].pageprops || {}).wikibase_item;
+  if (!wid) return { coach: null };
+  const ent = await wikiJson(`https://www.wikidata.org/w/api.php?action=wbgetentities&ids=${wid}&props=claims&format=json`);
+  const cl = ((ent.entities[wid] || {}).claims || {}).P286 || [];
+  const cur = cl.filter((c) => c.rank !== 'deprecated' && !(c.qualifiers && c.qualifiers.P582) && c.mainsnak && c.mainsnak.datavalue);
+  const pref = cur.filter((c) => c.rank === 'preferred');
+  const pick = (pref.length ? pref : cur).slice(0, 1);
+  if (!pick.length) return { coach: null };
+  const id = pick[0].mainsnak.datavalue.value.id;
+  const lab = await wikiJson(`https://www.wikidata.org/w/api.php?action=wbgetentities&ids=${id}&props=labels&languages=ar|en&format=json`);
+  const l = ((lab.entities[id] || {}).labels) || {};
+  const nameEn = (l.en || {}).value, nameAr = (l.ar || {}).value;
+  if (!nameEn && !nameAr) return { coach: null };
+  return { coach: { name: nameEn || nameAr, nameAr: nameAr || null, source: 'Wikidata' } };
+}
+
+// ---------- Club squad (ESPN roster + Wikipedia photos + Wikidata coach) and club news ----------
+const POS_AR = { Goalkeeper: 'حراس المرمى', Defender: 'المدافعون', Midfielder: 'لاعبو الوسط', Forward: 'المهاجمون' };
+async function playerPhotos(players) {
+  // Wikipedia page image, accepted only when the page description says footballer
+  // and the birth year matches ESPN's date of birth (no wrong-person photos).
+  const out = {};
+  for (let i = 0; i < players.length; i += 40) {
+    const chunk = players.slice(i, i + 40).filter((p) => p.name);
+    if (!chunk.length) continue;
+    try {
+      const url = 'https://en.wikipedia.org/w/api.php?action=query&prop=pageimages|description&piprop=thumbnail&pithumbsize=240&redirects=1&format=json&titles=' +
+        encodeURIComponent(chunk.map((p) => p.name).join('|'));
+      const j = await wikiJson(url);
+      const q = j.query || {};
+      const alias = {};
+      for (const k of ['normalized', 'redirects']) for (const r of q[k] || []) alias[r.from] = r.to;
+      const byTitle = {};
+      for (const pg of Object.values(q.pages || {})) byTitle[pg.title] = pg;
+      for (const p of chunk) {
+        let t = p.name;
+        for (let n = 0; n < 3 && alias[t]; n++) t = alias[t];
+        const pg = byTitle[t];
+        if (!pg || !pg.thumbnail || !/footballer|soccer/i.test(pg.description || '')) continue;
+        const by = /born (\d{4})/.exec(pg.description || '');
+        if (p.birthYear && by && Math.abs(+by[1] - p.birthYear) > 0) continue;
+        if (p.birthYear && !by) continue;
+        out[p.id] = pg.thumbnail.source;
+      }
+    } catch (_) { /* no photos this round */ }
+  }
+  return out;
+}
+async function clubSquad(id, slugs, name, newsItems) {
+  const base = 'https://site.web.api.espn.com/apis/site/v2/sports/soccer';
+  let ath = [];
+  for (const sl of slugs) {
+    try {
+      const r = await fetch(`${base}/${sl}/teams/${id}/roster`, { headers: { 'User-Agent': 'ms10-live-server/1.4' } });
+      if (!r.ok) continue;
+      const j = await r.json();
+      if (Array.isArray(j.athletes) && j.athletes.length && typeof j.athletes[0] === 'object' && j.athletes[0].displayName) { ath = j.athletes; break; }
+    } catch (_) { /* next slug */ }
+  }
+  const players = ath.map((a) => ({
+    id: String(a.id), name: a.displayName || a.fullName || '', jersey: a.jersey || '',
+    pos: (a.position || {}).displayName || '', age: a.age || null, nat: a.citizenship || '',
+    birthYear: a.dateOfBirth ? +String(a.dateOfBirth).slice(0, 4) : null,
+  }));
+  const photos = players.length ? await playerPhotos(players) : {};
+  const groups = [];
+  for (const [en, ar] of Object.entries(POS_AR)) {
+    const list = players.filter((p) => p.pos === en).sort((a, b) => (+a.jersey || 99) - (+b.jersey || 99))
+      .map((p) => ({ id: p.id, name: p.name, jersey: p.jersey, age: p.age, nat: p.nat, photo: photos[p.id] || null }));
+    if (list.length) groups.push({ pos: en, title: ar, players: list });
+  }
+  let coach = null;
+  try { coach = (await clubCoach(name)).coach; } catch (_) { coach = null; }
+  if (coach) {
+    // Wikidata can lag: show the coach only when recent headlines name him
+    // at least twice and none of those headlines talks about replacing him.
+    const last = (t) => (t || '').trim().split(/\s+/).pop().toLowerCase();
+    const ks = [last(coach.name), last(coach.nameAr)].filter((k) => k.length >= 3);
+    const hits = (newsItems || []).filter((n) => ks.some((k) => (n.title + ' ' + (n.desc || '')).toLowerCase().includes(k)));
+    const bad = /الجديد|إقالة|اقالة|رحيل|يرحل|مرشح|بديل|خليفة|sacked|replace|successor|fired|sack/i;
+    coach = hits.length >= 2 && !hits.some((n) => bad.test(n.title)) ? coach : null;
+  }
+  return { groups, coach, photoCount: Object.keys(photos).length, total: players.length };
+}
+async function clubNews(q, keys, id, slugs, ex) {
+  const items = [];
+  try {
+    const url = 'https://www.bing.com/news/search?q=' + encodeURIComponent(q) + '&format=rss&mkt=ar-EG';
+    const r = await fetch(url, { headers: { 'User-Agent': 'Mozilla/5.0 (compatible; MS10Live/1.0)' } });
+    if (r.ok) {
+      const xml = await r.text();
+      const re = /<item>([\s\S]*?)<\/item>/g;
+      let m;
+      while ((m = re.exec(xml)) && items.length < 30) {
+        const it = m[1];
+        const title = tag(it, 'title');
+        const desc = tag(it, 'description');
+        const img = tag(it, 'News:Image');
+        const rawLink = tag(it, 'link');
+        let link = rawLink;
+        try { const uu = new URL(rawLink).searchParams.get('url'); if (uu) link = uu; } catch (_) { /* keep */ }
+        if (!title || !img || !/^https?:\/\//.test(link)) continue;
+        const hay = (title + ' ' + desc).toLowerCase();
+        if (!keys.some((k) => hay.includes(k))) continue;
+        if (ex.length && ex.some((x) => hay.includes(x))) continue;
+        items.push({
+          title, desc: desc.slice(0, 180), link, source: tag(it, 'News:Source'),
+          published: tag(it, 'pubDate') ? new Date(tag(it, 'pubDate')).toISOString() : null,
+          image: img.replace(/^http:/, 'https:') + '&w=700&h=394&c=14', lang: 'ar',
+        });
+      }
+    }
+  } catch (_) { /* fall through to ESPN */ }
+  const espn = [];
+  if (id) {
+    for (const sl of slugs.slice(0, 3)) {
+      try {
+        const r = await fetch(`https://site.web.api.espn.com/apis/site/v2/sports/soccer/${sl}/news?team=${id}&limit=12`, { headers: { 'User-Agent': 'ms10-live-server/1.4' } });
+        if (!r.ok) continue;
+        const j = await r.json();
+        for (const a of j.articles || []) {
+          const img = ((a.images || [])[0] || {}).url;
+          const link = ((a.links || {}).web || {}).href;
+          if (!a.headline || !img || !link) continue;
+          espn.push({ title: a.headline, desc: (a.description || '').slice(0, 180), link, source: 'ESPN', published: a.published || null, image: img, lang: 'en' });
+        }
+        if (espn.length >= 6) break;
+      } catch (_) { /* next */ }
+    }
+  }
+  const verify = [...items, ...espn];
+  if (items.length < 6) items.push(...espn);
+  items.sort((a, b) => String(b.published || '').localeCompare(String(a.published || '')));
+  return { items: items.slice(0, 20), verify };
+}
+
+
 // ---------- Static club bios (pre-generated offline from Wikipedia/Wikidata) ----------
 // Generated by a polite offline script (1 request/second, descriptive UA) so the
 // common clubs never depend on a live Wikipedia call at open time.
@@ -557,6 +705,10 @@ const server = http.createServer(async (req, res) => {
         'r2.thesportsdb.com',
         'www.thesportsdb.com',
         'a.espncdn.com',
+        'upload.wikimedia.org',
+        'thumb.wikimedia.org',
+        'www.bing.com',
+        'espnmedia-cdn.akamaized.net',
       ];
       if (targetUrl.protocol !== 'https:' || !okHosts.includes(targetUrl.host)) {
         return sendJson(res, 400, { error: 'host not allowed' });
@@ -616,6 +768,20 @@ const server = http.createServer(async (req, res) => {
       const data = await clubBio(name);
       const bioOk = !!(data && data.bio);
       cache.set(bioKey, { t: Date.now(), ttl: bioOk ? 7 * 24 * 60 * 60 * 1000 : 10 * 60 * 1000, data });
+      return sendJson(res, 200, data);
+    }
+    if (p === '/api/club/squad' || p === '/api/club/news') {
+      const id = u.searchParams.get('id') || '';
+      const name = (u.searchParams.get('name') || '').slice(0, 60);
+      const q = (u.searchParams.get('q') || '').slice(0, 80).replace(/[<>&"]/g, '');
+      const lowers = (v) => (v || '').split('|').map((k) => k.trim().toLowerCase()).filter((k) => k.length >= 3).slice(0, 5);
+      const keys = lowers(u.searchParams.get('keys') || q).slice(0, 4);
+      const ex = lowers(u.searchParams.get('ex'));
+      const slugs = (u.searchParams.get('slugs') || '').split(',').filter((x) => /^[a-z]{2,5}\.[0-9a-z_.]+$/.test(x) && x.length <= 30).slice(0, 8);
+      if (!/^\d+$/.test(id) || !slugs.length || q.length < 2 || !keys.length) return sendJson(res, 400, { error: 'bad club' });
+      const getNews = () => cached(`clubnews2:${q}:${id}:${ex.join(',')}`, 10 * 60 * 1000, () => clubNews(q, keys, id, slugs, ex));
+      if (p === '/api/club/news') return sendJson(res, 200, { items: (await getNews()).items });
+      const data = await cached(`squad2:${id}:${slugs.join(',')}:${ex.join(',')}`, 6 * 60 * 60 * 1000, async () => clubSquad(id, slugs, name, (await getNews()).verify));
       return sendJson(res, 200, data);
     }
     if (p === '/api/club/search') {
