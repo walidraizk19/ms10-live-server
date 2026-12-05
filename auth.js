@@ -77,6 +77,13 @@ function ensureSchema() {
         expires_at INTEGER NOT NULL
       )`);
       await q(`CREATE INDEX IF NOT EXISTS sessions_user ON sessions(user_id)`);
+      await q(`CREATE TABLE IF NOT EXISTS user_photos (
+        user_id TEXT PRIMARY KEY,
+        mime TEXT NOT NULL,
+        b64 TEXT NOT NULL,
+        bytes INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      )`);
       await q(`CREATE TABLE IF NOT EXISTS oauth_links (
         provider TEXT NOT NULL,
         sub TEXT NOT NULL,
@@ -516,6 +523,60 @@ const store = {
   userForProfile,
 };
 
+// ---------- profile photo ----------
+
+const PHOTO_MIMES = new Set(['image/jpeg', 'image/png', 'image/webp']);
+const PHOTO_MAX_BYTES = 300 * 1024;
+
+async function getPhoto(req, res) {
+  const user = await userForToken(bearer(req));
+  if (!user) return reply(res, 401, { error: 'unauthorized' });
+  const r = await q('SELECT mime, b64, updated_at FROM user_photos WHERE user_id = ?', [user.id]);
+  if (!r.rows.length) return reply(res, 200, { photo: null });
+  const [mime, b64, updated] = r.rows[0];
+  return reply(res, 200, { photo: `data:${mime};base64,${b64}`, updated_at: updated });
+}
+
+async function putPhoto(req, res) {
+  const user = await userForToken(bearer(req));
+  if (!user) return reply(res, 401, { error: 'unauthorized' });
+  const ip = clientIp(req);
+  if (!rateLimit(`photo:${ip}`, 30, 60 * 60 * 1000)) {
+    return reply(res, 429, { error: 'rate_limited' });
+  }
+  const body = await readBody(req, 700 * 1024);
+  const mime = String((body && body.mime) || '').toLowerCase();
+  let raw = String((body && body.data) || '');
+  // Accept a bare base64 payload or a data: URL.
+  const comma = raw.indexOf(',');
+  if (raw.startsWith('data:') && comma > 0) raw = raw.slice(comma + 1);
+  if (!PHOTO_MIMES.has(mime)) return reply(res, 400, { error: 'bad_type' });
+  if (!raw) return reply(res, 400, { error: 'bad_photo' });
+  let buf;
+  try {
+    buf = Buffer.from(raw, 'base64');
+  } catch (_) {
+    return reply(res, 400, { error: 'bad_photo' });
+  }
+  if (!buf.length || buf.length > PHOTO_MAX_BYTES) {
+    return reply(res, 413, { error: 'too_large' });
+  }
+  const now = Date.now();
+  await q(
+    'INSERT INTO user_photos (user_id, mime, b64, bytes, updated_at) VALUES (?, ?, ?, ?, ?) ' +
+      'ON CONFLICT(user_id) DO UPDATE SET mime = excluded.mime, b64 = excluded.b64, bytes = excluded.bytes, updated_at = excluded.updated_at',
+    [user.id, mime, raw, buf.length, now],
+  );
+  return reply(res, 200, { ok: true, updated_at: now, bytes: buf.length });
+}
+
+async function deletePhoto(req, res) {
+  const user = await userForToken(bearer(req));
+  if (!user) return reply(res, 401, { error: 'unauthorized' });
+  await q('DELETE FROM user_photos WHERE user_id = ?', [user.id]);
+  return reply(res, 200, { ok: true });
+}
+
 // ---------- account deletion ----------
 
 async function deleteAccount(req, res) {
@@ -539,6 +600,7 @@ async function deleteAccount(req, res) {
   if (!ok) return reply(res, 401, { error: 'bad_credentials' });
   await q('DELETE FROM sessions WHERE user_id = ?', [user.id]);
   await q('DELETE FROM oauth_links WHERE user_id = ?', [user.id]);
+  await q('DELETE FROM user_photos WHERE user_id = ?', [user.id]);
   await q('DELETE FROM users WHERE id = ?', [user.id]);
   return reply(res, 200, { ok: true });
 }
@@ -578,6 +640,11 @@ async function handle(req, res, u, p) {
   }
   const oauth = require('./oauth.js');
   const url = new URL(req.url, 'http://local');
+  if (route === 'photo' && req.method === 'GET') return getPhoto(req, res);
+  if (route === 'photo' && (req.method === 'PUT' || req.method === 'POST')) {
+    return putPhoto(req, res);
+  }
+  if (route === 'photo' && req.method === 'DELETE') return deletePhoto(req, res);
   if (route === 'account/delete' && req.method === 'POST') {
     return deleteAccount(req, res);
   }
