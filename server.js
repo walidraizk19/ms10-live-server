@@ -857,6 +857,19 @@ const server = http.createServer(async (req, res) => {
     if (p.startsWith('/api/auth/')) {
       return require('./auth.js').handle(req, res, u, p);
     }
+    if (p === '/delete-account' || p === '/delete-account.html') {
+      return fs.readFile(require('path').join(__dirname, 'pages', 'delete-account.html'), (err, data) => {
+        if (err) {
+          res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+          return res.end('not found');
+        }
+        res.writeHead(200, {
+          'Content-Type': 'text/html; charset=utf-8',
+          'Cache-Control': 'no-cache',
+        });
+        res.end(data);
+      });
+    }
     if (p === '/health') {
       return sendJson(res, 200, {
         ok: true,

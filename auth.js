@@ -77,6 +77,13 @@ function ensureSchema() {
         expires_at INTEGER NOT NULL
       )`);
       await q(`CREATE INDEX IF NOT EXISTS sessions_user ON sessions(user_id)`);
+      await q(`CREATE TABLE IF NOT EXISTS oauth_links (
+        provider TEXT NOT NULL,
+        sub TEXT NOT NULL,
+        user_id TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        PRIMARY KEY (provider, sub)
+      )`);
       await q(`CREATE TABLE IF NOT EXISTS attempts (
         k TEXT PRIMARY KEY,
         n INTEGER NOT NULL,
@@ -195,22 +202,28 @@ function bearer(req) {
 async function userForToken(token) {
   if (!token) return null;
   const r = await q(
-    'SELECT u.id, u.email, u.name, u.fav, u.created_at FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = ? AND s.expires_at > ?',
+    'SELECT u.id, u.email, u.name, u.fav, u.created_at, u.pw FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = ? AND s.expires_at > ?',
     [sha256(token), Date.now()],
   );
   if (!r.rows.length) return null;
-  const [id, email, name, fav, created] = r.rows[0];
+  const [id, email, name, fav, created, pw] = r.rows[0];
   let favorites = [];
   try {
     favorites = JSON.parse(fav || '[]');
   } catch (_) {
     favorites = [];
   }
-  return { id, email, name, favorites, created_at: created };
+  return { id, email, name, favorites, created_at: created, pw };
 }
 
 function publicUser(u) {
-  return { id: u.id, email: u.email, name: u.name, favorites: u.favorites };
+  return {
+    id: u.id,
+    email: u.email,
+    name: u.name,
+    favorites: u.favorites,
+    has_password: !String(u.pw || '').startsWith('oauth$'),
+  };
 }
 
 // ---------- request plumbing ----------
@@ -437,6 +450,109 @@ async function recover(req, res) {
   return reply(res, 200, { ok: true, token, recovery_code: fresh });
 }
 
+
+// ---------- social sign-in ----------
+
+// A social-only account gets an unusable password so password login never matches.
+const UNUSABLE = 'oauth$' + b64(crypto.randomBytes(24));
+
+async function linkOrCreate(provider, prof) {
+  const email = normEmail(prof.email);
+  if (!EMAIL_RE.test(email)) throw new Error('bad_email');
+  const sub = String(prof.sub || '').slice(0, 100);
+  if (!sub) throw new Error('bad_sub');
+
+  const link = await q('SELECT user_id FROM oauth_links WHERE provider = ? AND sub = ?', [
+    provider,
+    sub,
+  ]);
+  let userId = link.rows.length ? link.rows[0][0] : null;
+
+  if (!userId) {
+    const byMail = await q('SELECT id FROM users WHERE email = ?', [email]);
+    const now = Date.now();
+    if (byMail.rows.length) {
+      userId = byMail.rows[0][0];
+      // Fill a missing display name from the provider, never overwrite one set here.
+      const cur = await q('SELECT name FROM users WHERE id = ?', [userId]);
+      if (cur.rows.length && !String(cur.rows[0][0] || '').trim()) {
+        await q('UPDATE users SET name = ?, updated_at = ? WHERE id = ?', [
+          String(prof.name || '').trim().slice(0, 40),
+          now,
+          userId,
+        ]);
+      }
+    } else {
+      userId = newId();
+      try {
+        await q(
+          'INSERT INTO users (id, email, name, pw, fav, rc, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+          [userId, email, String(prof.name || '').trim().slice(0, 40), UNUSABLE, '[]', null, now, now],
+        );
+      } catch (e) {
+        if (!/UNIQUE/i.test(String(e.message))) throw e;
+        const again = await q('SELECT id FROM users WHERE email = ?', [email]);
+        if (!again.rows.length) throw e;
+        userId = again.rows[0][0];
+      }
+    }
+    try {
+      await q(
+        'INSERT INTO oauth_links (provider, sub, user_id, created_at) VALUES (?, ?, ?, ?)',
+        [provider, sub, userId, Date.now()],
+      );
+    } catch (e) {
+      if (!/UNIQUE|PRIMARY/i.test(String(e.message))) throw e;
+    }
+  }
+  const token = await createSession(userId);
+  return { token, user_id: userId };
+}
+
+const store = {
+  linkOrCreate,
+  userForToken,
+  publicUser,
+  userForProfile,
+};
+
+// ---------- account deletion ----------
+
+async function deleteAccount(req, res) {
+  const user = await userForToken(bearer(req));
+  if (!user) return reply(res, 401, { error: 'unauthorized' });
+  const ip = clientIp(req);
+  if (!rateLimit(`del:${ip}`, 10, 60 * 60 * 1000)) {
+    return reply(res, 429, { error: 'rate_limited' });
+  }
+  const body = await readBody(req);
+  const oauth = require('./oauth.js');
+  let ok = false;
+  if (body && body.ticket) {
+    // Social account: the ticket proves a fresh sign-in with that provider.
+    const owner = oauth.takeTicket(body.ticket);
+    ok = Boolean(owner) && owner === user.id;
+  } else {
+    const r = await q('SELECT pw FROM users WHERE id = ?', [user.id]);
+    ok = r.rows.length > 0 && verifyPassword(String((body && body.password) || ''), r.rows[0][0]);
+  }
+  if (!ok) return reply(res, 401, { error: 'bad_credentials' });
+  await q('DELETE FROM sessions WHERE user_id = ?', [user.id]);
+  await q('DELETE FROM oauth_links WHERE user_id = ?', [user.id]);
+  await q('DELETE FROM users WHERE id = ?', [user.id]);
+  return reply(res, 200, { ok: true });
+}
+
+async function userForProfile(provider, prof) {
+  const sub = String(prof.sub || '').slice(0, 100);
+  if (!sub) return null;
+  const r = await q('SELECT user_id FROM oauth_links WHERE provider = ? AND sub = ?', [
+    provider,
+    sub,
+  ]);
+  return r.rows.length ? r.rows[0][0] : null;
+}
+
 async function handle(req, res, u, p) {
   // HTTPS only: Render terminates TLS and sets x-forwarded-proto.
   const proto = String(req.headers['x-forwarded-proto'] || '').toLowerCase();
@@ -459,6 +575,29 @@ async function handle(req, res, u, p) {
   if (route === 'me' && req.method === 'GET') return me(req, res);
   if (route === 'me' && (req.method === 'PUT' || req.method === 'POST')) {
     return updateMe(req, res);
+  }
+  const oauth = require('./oauth.js');
+  const url = new URL(req.url, 'http://local');
+  if (route === 'account/delete' && req.method === 'POST') {
+    return deleteAccount(req, res);
+  }
+  if (route === 'providers' && req.method === 'GET') {
+    return reply(res, 200, { providers: oauth.providers() });
+  }
+  if (route === 'oauth/exchange' && req.method === 'POST') {
+    const body = await readBody(req);
+    const out = await oauth.exchange(req, res, body);
+    if (out.error) return reply(res, 400, { error: out.error });
+    return reply(res, 200, out);
+  }
+  const m = /^(google|facebook)\/(start|callback)$/.exec(route);
+  if (m && req.method === 'GET') {
+    const ip = clientIp(req);
+    if (!rateLimit(`oauth:${ip}`, 40, 15 * 60 * 1000)) {
+      return reply(res, 429, { error: 'rate_limited' });
+    }
+    if (m[2] === 'start') return oauth.start(req, res, m[1], url.searchParams);
+    return oauth.callback(req, res, m[1], url.searchParams, store);
   }
   return reply(res, 404, { error: 'unknown endpoint' });
 }
