@@ -804,7 +804,7 @@ const server = http.createServer(async (req, res) => {
       const ex = lowers(u.searchParams.get('ex'));
       const slugs = (u.searchParams.get('slugs') || '').split(',').filter((x) => /^[a-z]{2,5}\.[0-9a-z_.]+$/.test(x) && x.length <= 30).slice(0, 8);
       if (!/^\d+$/.test(id) || !slugs.length || q.length < 2 || !keys.length) return sendJson(res, 400, { error: 'bad club' });
-      const getNews = () => cached(`clubnews5:${q}:${id}:${ex.join(',')}`, 10 * 60 * 1000, () => clubNews(q, keys, id, slugs, ex));
+      const getNews = () => cached(`clubnews5:${q}:${id}:${keys.join(',')}:${ex.join(',')}`, 10 * 60 * 1000, () => clubNews(q, keys, id, slugs, ex));
       if (p === '/api/club/news') return sendJson(res, 200, { items: (await getNews()).items });
       const data = await cached(`squad2:${id}:${slugs.join(',')}:${ex.join(',')}`, 6 * 60 * 60 * 1000, async () => clubSquad(id, slugs, name, (await getNews()).verify));
       return sendJson(res, 200, data);
