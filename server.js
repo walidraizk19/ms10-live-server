@@ -362,8 +362,19 @@ async function clubSquad(id, slugs, name, newsItems) {
   return { groups, coach, photoCount: Object.keys(photos).length, total: players.length };
 }
 const NEWS_IMG = new Set();
+function guessLang(text) {
+  if (!text) return 'other';
+  if (/[\u0600-\u06FF]/.test(text)) return 'ar';
+  const t = ' ' + text.toLowerCase() + ' ';
+  const en = (t.match(/\b(the|and|of|to|in|for|is|with|on|at|as|by|from|his|her|its|this|that|will|has|have|after|before|new|says|over|into|out|up|not)\b/g) || []).length;
+  const es = (t.match(/\b(el|la|los|las|de|que|y|en|para|por|con|del|una|un|se|su|al|pero|como|más|tras|sobre)\b/g) || []).length;
+  if (es > en) return 'other';
+  if (/[ăâđêôơư]/i.test(text)) return 'other';
+  return en >= 1 ? 'en' : 'other';
+}
 async function articleImage(link) {
-  // The publisher's own og:image for this exact article (never Bing/MSN thumbnails).
+  // The publisher's own og:image for this exact article (never Bing/MSN thumbnails),
+  // plus the page language so non-Arabic/non-English sources can be dropped.
   try {
     const u = new URL(link);
     if (u.protocol !== 'https:' && u.protocol !== 'http:') return null;
@@ -376,11 +387,20 @@ async function articleImage(link) {
     if (!r.ok) return null;
     const fu = new URL(r.url);
     if (/(^|\.)msn\.com$/i.test(fu.hostname)) return null;
+    let lang = null;
+    const lm = txt.match(/<html[^>]+lang=["']([a-zA-Z-]{2,8})["']/i)
+      || txt.match(/content=["']([a-zA-Z-]{2,8})["'][^>]*http-equiv=["']content-language["']/i);
+    if (lm) lang = lm[1].slice(0, 2).toLowerCase();
     const m = txt.match(/<meta[^>]+(?:property|name)=["'](?:og:image|twitter:image)["'][^>]*content=["']([^"']+)["']/i)
       || txt.match(/<meta[^>]+content=["']([^"']+)["'][^>]*(?:property|name)=["'](?:og:image|twitter:image)["']/i);
     if (!m) return null;
     const img = new URL(m[1].replace(/&amp;/g, '&'), fu);
     if (img.protocol !== 'https:' || /^[\d.]+$/.test(img.hostname) || img.hostname === 'localhost' || /logo|favicon|placeholder|default/i.test(img.pathname)) return null;
+    if (!lang) {
+      const tm = txt.match(/<title[^>]*>([\s\S]{0,200}?)<\/title>/i);
+      lang = guessLang(tm ? tm[1] : '');
+    }
+    if (lang !== 'ar' && lang !== 'en') return null;
     const ctl2 = new AbortController();
     const t2 = setTimeout(() => ctl2.abort(), 5000);
     const ir = await fetch(img.toString(), { signal: ctl2.signal, headers: { 'User-Agent': 'Mozilla/5.0 (compatible; MS10Live/1.0)' } });
@@ -389,9 +409,10 @@ async function articleImage(link) {
     if (ib < 8000 || ib > 6 * 1024 * 1024) return null;
     if (NEWS_IMG.size > 3000) NEWS_IMG.clear();
     NEWS_IMG.add(img.toString());
-    return img.toString();
+    return { img: img.toString(), lang };
   } catch (_) { return null; }
 }
+
 async function clubNews(q, keys, id, slugs, ex) {
   const items = [];
   try {
@@ -428,8 +449,11 @@ async function clubNews(q, keys, id, slugs, ex) {
       while (queue.length) {
         const it = queue.shift();
         if (/msn/i.test(it.source || '')) continue;
-        const img = await articleImage(it.link);
-        if (img) { it.image = img; kept.push(it); }
+        const got = await articleImage(it.link);
+        if (!got) continue;
+        it.image = got.img;
+        it.lang = got.lang;
+        kept.push(it);
       }
     }));
     items.push(...kept);
@@ -455,7 +479,22 @@ async function clubNews(q, keys, id, slugs, ex) {
   const verify = [...items, ...espn];
   if (items.length < 6) items.push(...espn);
   items.sort((a, b) => String(b.published || '').localeCompare(String(a.published || '')));
-  return { items: items.slice(0, 20), verify };
+  // Arabic or English only, and one card per image / per headline.
+  const seenImg = new Set();
+  const seenTitle = new Set();
+  const out = [];
+  for (const it of items) {
+    const lg = it.lang || guessLang(it.title + ' ' + (it.desc || ''));
+    if (lg !== 'ar' && lg !== 'en') continue;
+    const key = String(it.image || '');
+    const tkey = String(it.title || '').toLowerCase().replace(/[^a-z0-9؀-ۿ]+/g, ' ').trim();
+    if (key && seenImg.has(key)) continue;
+    if (tkey && seenTitle.has(tkey)) continue;
+    if (key) seenImg.add(key);
+    if (tkey) seenTitle.add(tkey);
+    out.push(it);
+  }
+  return { items: out.slice(0, 20), verify };
 }
 
 // ---------- Arabic club alias lookup (local list + fuzzy) ----------
