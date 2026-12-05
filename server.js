@@ -196,6 +196,30 @@ async function clubHonours(title) {
     return [];
   }
 }
+// Does the Wikipedia paragraph itself already give a founding date? If so the
+// card shows only that paragraph: two dates (paragraph vs Wikidata) on one card
+// read as a contradiction, so the separate founding line is suppressed.
+function foundingInText(text) {
+  if (!text) return false;
+  const t = text.replace(/[\u0640]/g, '').replace(/[\u064B-\u065F\u0670]/g, '');
+  const KW = /(تأسس|تأسست|تاسس|تأسيس|تأسيسه|تأسيسها|أسس|أسست|أُسس|أنشئ|أنشأ|أنشئت)/g;
+  const YR = /\b(1[89]\d\d|20[0-2]\d)\b/g;
+  for (const s of t.split(/[.\n!؟?]+/)) {
+    const kw = [], yr = [];
+    let m;
+    KW.lastIndex = 0;
+    while ((m = KW.exec(s))) kw.push(m.index);
+    if (!kw.length) continue;
+    YR.lastIndex = 0;
+    while ((m = YR.exec(s))) yr.push(m.index);
+    for (const a of kw) for (const b of yr) if (Math.abs(a - b) <= 70) return true;
+  }
+  return false;
+}
+function bioOut(b) {
+  if (!b) return b;
+  return Object.assign({}, b, { foundedInText: foundingInText(b.text || '') });
+}
 async function clubBio(name) {
   const miss = { bio: null };
   const toks = name.toLowerCase().replace(/[^a-z0-9\u00c0-\u024f ]/g, ' ').split(' ').filter((t) => t.length > 2 && !['club', 'the', 'football'].includes(t));
@@ -234,7 +258,7 @@ async function clubBio(name) {
     text = cut.slice(0, Math.max(cut.lastIndexOf('.'), cut.lastIndexOf('\n'))) || cut;
   }
   const honours = []; // Wikipedia honours tables parse incompletely (rowspans): not shown
-  return { bio: { text, founded, founders, honours, nameAr: arTitle, source: 'Wikipedia / Wikidata' } };
+  return { bio: bioOut({ text, founded, founders, honours, nameAr: arTitle, source: 'Wikipedia / Wikidata' }) };
 }
 
 
@@ -563,7 +587,7 @@ const server = http.createServer(async (req, res) => {
       // Cache policy: a real bio is stable for a week, but a miss is often just
       // a Wikipedia rate-limit blip on our shared egress IP, so retry misses soon.
       const staticBio = STATIC_BIOS.get(bioKeyFor(name));
-      if (staticBio) return sendJson(res, 200, { bio: staticBio });
+      if (staticBio) return sendJson(res, 200, { bio: bioOut(staticBio) });
       const bioKey = `bio:${name.toLowerCase()}`;
       const bioHit = cache.get(bioKey);
       if (bioHit && Date.now() - bioHit.t < bioHit.ttl) return sendJson(res, 200, bioHit.data);
