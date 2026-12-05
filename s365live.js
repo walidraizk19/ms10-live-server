@@ -84,11 +84,34 @@ async function resolve(home, away, startUtc) {
     return cacheSet(key, null, 5 * 60 * 1000);
   }
 
-  const pairs = games.filter((g) => {
+  // The per-competitor list is thin for upcoming fixtures, so also look at
+  // the current-games feed (that is where a match sits around kickoff).
+  if (!games.length) {
+    try {
+      const cur = await getJson(
+        `${API}/games/current/?appTypeId=5&langId=1&sports=1`);
+      games = cur.games || [];
+    } catch (_) {}
+  }
+
+  let pairs = games.filter((g) => {
     const h = g.homeCompetitor && g.homeCompetitor.id;
     const a = g.awayCompetitor && g.awayCompetitor.id;
     return (h === hid && a === aid) || (h === aid && a === hid);
   });
+  if (!pairs.length) {
+    // Last resort: the current feed keyed by team names, which is how the
+    // squad lookup has always found an upcoming match.
+    try {
+      const cur = await getJson(
+        `${API}/games/current/?appTypeId=5&langId=1&sports=1`);
+      pairs = (cur.games || []).filter((g) => {
+        const h = g.homeCompetitor && g.homeCompetitor.id;
+        const a = g.awayCompetitor && g.awayCompetitor.id;
+        return (h === hid && a === aid) || (h === aid && a === hid);
+      });
+    } catch (_) {}
+  }
   if (!pairs.length) return cacheSet(key, null, 30 * 60 * 1000);
 
   // Closest kickoff to the one we already know wins.
