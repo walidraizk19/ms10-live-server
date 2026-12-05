@@ -62,7 +62,9 @@ a{display:inline-block;background:#8f6b20;color:#fff;text-decoration:none;paddin
 
 const PROVIDERS = {
   google: {
-    configured: () => Boolean(GOOGLE_ID && GOOGLE_SECRET),
+    // The button stays hidden until the whole round trip is verified live.
+    configured: () =>
+      Boolean(GOOGLE_ID && GOOGLE_SECRET) && process.env.GOOGLE_SIGNIN_ENABLED === 'true',
     authUrl: (redirect, state) =>
       'https://accounts.google.com/o/oauth2/v2/auth?' +
       new URLSearchParams({
@@ -202,6 +204,7 @@ async function callback(req, res, name, query, store) {
     const out = await store.linkOrCreate(name, prof);
     const once = b64(crypto.randomBytes(24));
     codes.set(once, { token: out.token, exp: Date.now() + CODE_MS });
+    console.log('[oauth] callback stored code', once.slice(0, 8), 'map', codes.size, 'pid', process.pid);
     const to = entry.return_to === '/' ? `/?auth_code=${encodeURIComponent(once)}` : `${entry.return_to}${entry.return_to.includes('?') ? '&' : '?'}auth_code=${encodeURIComponent(once)}`;
     res.writeHead(302, { Location: to, 'Cache-Control': 'no-store' });
     res.end();
@@ -213,6 +216,7 @@ async function callback(req, res, name, query, store) {
 async function exchange(req, res, body) {
   const once = String((body && body.code) || '');
   const hit = codes.get(once);
+  console.log('[oauth] exchange code', once.slice(0, 8), 'hit', Boolean(hit), 'map', codes.size, 'pid', process.pid);
   codes.delete(once);
   if (!hit || hit.exp <= Date.now()) return { error: 'bad_code' };
   const user = await store.userForToken(hit.token);
