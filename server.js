@@ -541,7 +541,14 @@ const server = http.createServer(async (req, res) => {
       if (process.env.CLUB_BIO === '0') return sendJson(res, 404, { error: 'disabled' });
       const name = (u.searchParams.get('name') || '').trim().slice(0, 60);
       if (name.length < 2) return sendJson(res, 400, { error: 'bad name' });
-      const data = await cached(`bio:${name.toLowerCase()}`, 7 * 24 * 60 * 60 * 1000, () => clubBio(name));
+      // Cache policy: a real bio is stable for a week, but a miss is often just
+      // a Wikipedia rate-limit blip on our shared egress IP, so retry misses soon.
+      const bioKey = `bio:${name.toLowerCase()}`;
+      const bioHit = cache.get(bioKey);
+      if (bioHit && Date.now() - bioHit.t < bioHit.ttl) return sendJson(res, 200, bioHit.data);
+      const data = await clubBio(name);
+      const bioOk = !!(data && data.bio);
+      cache.set(bioKey, { t: Date.now(), ttl: bioOk ? 7 * 24 * 60 * 60 * 1000 : 10 * 60 * 1000, data });
       return sendJson(res, 200, data);
     }
     if (p === '/api/club/search') {
