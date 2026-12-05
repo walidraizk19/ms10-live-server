@@ -586,7 +586,7 @@ async function handle(req, res, u, p) {
   }
   if (route === 'oauth/exchange' && req.method === 'POST') {
     const body = await readBody(req);
-    const out = await oauth.exchange(req, res, body);
+    const out = await oauth.exchange(req, res, body, store);
     if (out.error) return reply(res, 400, { error: out.error });
     return reply(res, 200, out);
   }

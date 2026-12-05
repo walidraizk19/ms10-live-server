@@ -213,7 +213,7 @@ async function callback(req, res, name, query, store) {
   }
 }
 
-async function exchange(req, res, body) {
+async function exchange(req, res, body, store) {
   const once = String((body && body.code) || '');
   const hit = codes.get(once);
   console.log('[oauth] exchange code', once.slice(0, 8), 'hit', Boolean(hit), 'map', codes.size, 'pid', process.pid);
