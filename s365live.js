@@ -168,6 +168,12 @@ function eventKind(e) {
   return '';
 }
 
+function scoreOf(comp) {
+  if (!comp) return null;
+  const n = Number(comp.score);
+  return Number.isFinite(n) && n >= 0 ? n : null;
+}
+
 /** Normalised live state for a 365 game id. */
 async function liveGame(gameId) {
   const id = String(gameId || '').replace(/\D/g, '');
@@ -220,8 +226,9 @@ async function liveGame(gameId) {
     away: g.awayCompetitor && g.awayCompetitor.name,
     homeId,
     awayId: g.awayCompetitor && g.awayCompetitor.id,
-    hs: g.homeCompetitor ? Number(g.homeCompetitor.score) : null,
-    as: g.awayCompetitor ? Number(g.awayCompetitor.score) : null,
+    // 365 uses -1 for "no score yet" before kickoff.
+    hs: scoreOf(g.homeCompetitor),
+    as: scoreOf(g.awayCompetitor),
     hasLineups: !!g.hasLineups,
     events,
     updatedAt: new Date().toISOString(),
