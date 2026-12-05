@@ -1262,6 +1262,52 @@ const server = http.createServer(async (req, res) => {
           target = `https://cdn.espn.com/core/soccer/standings?xhr=1&league=${slug}`;
         }
         ttl = 5 * 60 * 1000;
+      } else if (kind === 'seasonStats') {
+        // Season totals per athlete (goals, assists, games) from ESPN's core
+        // API. Batched so one screen is one request; each player cached 6h.
+        const ids = (u.searchParams.get('ids') || '')
+          .split(',')
+          .map((s) => s.trim())
+          .filter((s) => /^[0-9]{1,12}$/.test(s))
+          .slice(0, 40);
+        if (!ids.length) return sendJson(res, 400, { error: 'bad ids' });
+        const out = {};
+        const queue = [...ids];
+        const workers = Array.from({ length: 6 }, async () => {
+          while (queue.length) {
+            const id = queue.shift();
+            const key = `season:${slug}:${id}`;
+            const hit = cache.get(key);
+            if (hit && Date.now() - hit.t < hit.ttl) {
+              out[id] = hit.data;
+              continue;
+            }
+            try {
+              const r = await fetch(
+                `https://sports.core.api.espn.com/v2/sports/soccer/leagues/${slug}/athletes/${id}/statistics`,
+                { headers: { 'User-Agent': 'Mozilla/5.0 (compatible; MS10Live/1.0)' } });
+              if (!r.ok) { out[id] = null; continue; }
+              const d = await r.json();
+              const st = {};
+              for (const cat of (d.splits && d.splits.categories) || []) {
+                for (const x of cat.stats || []) {
+                  if (x && x.name) st[x.name] = x.value;
+                }
+              }
+              const value = {
+                goals: Number(st.goals || 0),
+                assists: Number(st.assists || 0),
+                apps: Number(st.appearances || 0),
+              };
+              cache.set(key, { t: Date.now(), ttl: 6 * 60 * 60 * 1000, data: value });
+              out[id] = value;
+            } catch (_) {
+              out[id] = null;
+            }
+          }
+        });
+        await Promise.all(workers);
+        return sendJson(res, 200, { stats: out });
       } else if (kind === 'playerPhotos') {
         // Batch player photos (lineup, H2H cards): one app call, server
         // fans out to TheSportsDB with a 24h per-player cache.
