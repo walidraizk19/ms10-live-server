@@ -947,13 +947,46 @@ const server = http.createServer(async (req, res) => {
         };
         const comps = [];
         let profile = null;
+        const mkEvent = (e) => {
+          const c = (e.competitions || [])[0];
+          if (!c) return null;
+          const st = (c.status || e.status || {}).type || {};
+          const side = (ha) => {
+            const t = (c.competitors || []).find((x) => x.homeAway === ha);
+            if (!t) return null;
+            const sc = t.score;
+            return {
+              id: String((t.team || {}).id || ''),
+              name: (t.team || {}).displayName || '',
+              logo: (t.team || {}).logo || (((t.team || {}).logos || [])[0] || {}).href || '',
+              score: sc && typeof sc === 'object' ? String(sc.displayValue ?? '') : String(sc ?? ''),
+            };
+          };
+          const h = side('home'), a = side('away');
+          if (!h || !a) return null;
+          return {
+            id: String(e.id), date: e.date, state: st.state || 'pre',
+            detail: st.shortDetail || '', home: h, away: a,
+            venue: ((c.venue || {}).fullName) || '',
+          };
+        };
+        // ESPN's team schedule only carries played matches, so the fixtures
+        // still to come are read from the league scoreboard for the current
+        // and the next two months (one request per month, per competition).
+        const nowD = new Date();
+        const months = [0, 1, 2].map((k) => {
+          const d = new Date(nowD.getFullYear(), nowD.getMonth() + k, 1);
+          return `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, '0')}`;
+        });
         const queue = [...slugs];
         const workers = Array.from({ length: 8 }, async () => {
           while (queue.length) {
             const sl = queue.shift();
+            const first = sl === slugs[0];
             const j = await get(`${base}/${sl}/teams/${id}/schedule`);
-            if (!j || !Array.isArray(j.events) || !j.events.length) continue;
-            if (!profile && j.team) {
+            const sched = j && Array.isArray(j.events) ? j.events : [];
+            if (!sched.length && !first) continue;
+            if (!profile && j && j.team) {
               profile = {
                 id,
                 name: j.team.displayName || '',
@@ -964,30 +997,28 @@ const server = http.createServer(async (req, res) => {
               };
             }
             const events = [];
-            for (const e of j.events) {
-              const c = (e.competitions || [])[0];
-              if (!c) continue;
-              const st = (c.status || e.status || {}).type || {};
-              const side = (ha) => {
-                const t = (c.competitors || []).find((x) => x.homeAway === ha);
-                if (!t) return null;
-                const sc = t.score;
-                return {
-                  id: String((t.team || {}).id || ''),
-                  name: (t.team || {}).displayName || '',
-                  logo: (t.team || {}).logo || (((t.team || {}).logos || [])[0] || {}).href || '',
-                  score: sc && typeof sc === 'object' ? String(sc.displayValue ?? '') : String(sc ?? ''),
-                };
-              };
-              const h = side('home'), a = side('away');
-              if (!h || !a) continue;
-              events.push({
-                id: String(e.id), date: e.date, state: st.state || 'pre',
-                detail: st.shortDetail || '', home: h, away: a,
-                venue: ((c.venue || {}).fullName) || '',
-              });
+            const seen = new Set();
+            for (const e of sched) {
+              const ev = mkEvent(e);
+              if (!ev || seen.has(ev.id)) continue;
+              seen.add(ev.id);
+              events.push(ev);
             }
-            if (events.length) comps.push({ slug: sl, name: (j.team && j.team.nextEvent) ? '' : '', events });
+            for (const mo of months) {
+              const sb = await get(`${base}/${sl}/scoreboard?dates=${mo}`);
+              for (const e of ((sb && sb.events) || [])) {
+                const c = (e.competitions || [])[0];
+                if (!c) continue;
+                if (!(c.competitors || []).some((x) => String((x.team || {}).id || '') === id)) continue;
+                const st = (c.status || e.status || {}).type || {};
+                if (st.state === 'post') continue;
+                const ev = mkEvent(e);
+                if (!ev || seen.has(ev.id)) continue;
+                seen.add(ev.id);
+                events.push(ev);
+              }
+            }
+            if (events.length) comps.push({ slug: sl, name: '', events });
           }
         });
         await Promise.all(workers);
