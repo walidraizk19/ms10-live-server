@@ -517,6 +517,96 @@ async function clubNews(q, keys, id, slugs, ex) {
   return { items: out.slice(0, 20), verify };
 }
 
+// ---------- Koraplus (Egyptian league + cups for Egyptian clubs) ----------
+const KORA_TEAMS = (() => {
+  try { return JSON.parse(require('fs').readFileSync(require('path').join(__dirname, 'kora_teams.json'), 'utf8')); } catch (_) { return {}; }
+})();
+const KORA_UA = { 'User-Agent': 'Mozilla/5.0 (compatible; MS10Live/1.0)', 'Accept-Language': 'ar,en;q=0.8', 'X-Requested-With': 'XMLHttpRequest' };
+async function koraGet(url) {
+  const ctl = new AbortController();
+  const t = setTimeout(() => ctl.abort(), 9000);
+  try {
+    const r = await fetch(url, { headers: KORA_UA, signal: ctl.signal });
+    if (!r.ok) throw new Error(`koraplus HTTP ${r.status}`);
+    return await r.text();
+  } finally { clearTimeout(t); }
+}
+const AR_MONTHS = { 'يناير': 1, 'فبراير': 2, 'مارس': 3, 'أبريل': 4, 'ابريل': 4, 'مايو': 5, 'يونيو': 6, 'يوليو': 7, 'أغسطس': 8, 'اغسطس': 8, 'سبتمبر': 9, 'أكتوبر': 10, 'اكتوبر': 10, 'نوفمبر': 11, 'ديسمبر': 12 };
+function cairoToIso(dateLine, timeLine) {
+  const dm = /(\d{1,2})\s+(\S+)\s+(\d{4})/.exec(dateLine || '');
+  if (!dm || !AR_MONTHS[dm[2]]) return null;
+  let hh = 0, mm = 0;
+  const tm = /(\d{1,2}):(\d{2})\s*([صم])?/.exec(timeLine || '');
+  if (tm) { hh = +tm[1]; mm = +tm[2]; if (tm[3] === 'م' && hh < 12) hh += 12; if (tm[3] === 'ص' && hh === 12) hh = 0; }
+  const y = +dm[3], mo = AR_MONTHS[dm[2]], d = +dm[1];
+  // Cairo offset for that wall-clock time (handles Egypt DST), then convert to UTC.
+  const guess = Date.UTC(y, mo - 1, d, hh, mm);
+  const off = (() => {
+    const p = new Intl.DateTimeFormat('en-US', { timeZone: 'Africa/Cairo', timeZoneName: 'shortOffset' }).formatToParts(new Date(guess)).find((x) => x.type === 'timeZoneName');
+    const m = /GMT([+-]\d+)/.exec(p ? p.value : '');
+    return m ? +m[1] : 2;
+  })();
+  return new Date(guess - off * 3600 * 1000).toISOString();
+}
+const KORA_SKIP_COMP = /أبطال أفريقيا|أبطال إفريقيا|الكونفدرالية|الاتحاد الأفريقي|السوبر الأفريقي|جامبر/;
+async function koraChampLogo(cid) {
+  try {
+    const h = await koraGet(`https://koraplus.com/championships/${cid}/x`);
+    const m = /class="champion-hero__logo"\s+src="([^"]+)"/.exec(h);
+    return m ? m[1] : null;
+  } catch (_) { return null; }
+}
+async function koraTeamMatches(kid) {
+  const now = new Date();
+  const cairoNow = new Date(now.getTime() + 2 * 3600 * 1000);
+  const seasonStartYear = cairoNow.getUTCMonth() + 1 >= 7 ? cairoNow.getUTCFullYear() : cairoNow.getUTCFullYear() - 1;
+  const seasonStart = Date.UTC(seasonStartYear, 6, 1);
+  const comps = new Map();
+  for (const status of ['finished', 'upcoming']) {
+    const html = await koraGet(`https://koraplus.com/Team/TeamMatchesList?teamId=${kid}&status=${status}&page=1&pageSize=100`);
+    const parts = html.split('<span class="league-name">');
+    for (let i = 1; i < parts.length; i++) {
+      const name = parts[i].split('<')[0].trim();
+      const cm = [...parts[i - 1].matchAll(/\/championships\/(\d+)\//g)].pop();
+      const cid = cm ? cm[1] : name;
+      if (KORA_SKIP_COMP.test(name)) continue;
+      const arts = parts[i].match(/<article class="match"[\s\S]*?<\/article>/g) || [];
+      for (const a of arts) {
+        const names = [...a.matchAll(/class="team-name">([^<]+)</g)].map((x) => xmlDecode(x[1]).trim());
+        const ids = [...a.matchAll(/href="\/team\/(\d+)\//g)].map((x) => x[1]);
+        const logos = [...a.matchAll(/<img src="([^"]+)" title=/g)].map((x) => x[1]);
+        const sc = [...a.matchAll(/<span class="score">\s*([^<]*?)\s*<\/span>/g)].map((x) => x[1].trim());
+        const dl = (/match-date-line">([^<]+)</.exec(a) || [])[1];
+        const tl = (/class="time">([^<]+)</.exec(a) || [])[1];
+        const mid = (/\/matchdetails\/(\d+)\//.exec(a) || [])[1];
+        const live = /data-is-live="1"/.test(a);
+        const ended = /status-ended/.test(a);
+        const iso = cairoToIso(dl, tl);
+        if (names.length < 2 || !iso || !mid || Date.parse(iso) < seasonStart) continue;
+        const state = ended ? 'post' : live ? 'in' : 'pre';
+        const ev = {
+          id: 'kp' + mid, date: iso, state, detail: ended ? 'انتهت' : (tl || '').trim(), venue: '',
+          home: { id: 'kp' + (ids[0] || ''), name: names[0], logo: logos[0] || '', score: state === 'pre' ? '' : (sc[0] || '') },
+          away: { id: 'kp' + (ids[1] || ''), name: names[1], logo: logos[1] || '', score: state === 'pre' ? '' : (sc[1] || '') },
+        };
+        if (!comps.has(cid)) comps.set(cid, { slug: 'kp.' + cid, name, cid, events: [] });
+        const c = comps.get(cid);
+        if (!c.events.some((x) => x.id === ev.id)) c.events.push(ev);
+      }
+    }
+  }
+  const out = [...comps.values()].filter((c) => c.events.length);
+  await Promise.all(out.map(async (c) => { c.logo = /^\d+$/.test(c.cid) ? await koraChampLogo(c.cid) : null; }));
+  out.sort((a, b) => (/^دوري/.test(b.name) ? 1 : 0) - (/^دوري/.test(a.name) ? 1 : 0) || Math.max(...b.events.map((e) => Date.parse(e.date))) - Math.max(...a.events.map((e) => Date.parse(e.date))));
+  return { competitions: out };
+}
+function koraFindTeam(nameAr) {
+  const n = arNorm(nameAr || '');
+  if (!n) return null;
+  for (const [id, nm] of Object.entries(KORA_TEAMS)) if (arNorm(nm) === n) return { id, name: nm };
+  return null;
+}
+
 // ---------- Arabic club alias lookup (local list + fuzzy) ----------
 const CLUB_ALIASES = (() => {
   try { return JSON.parse(require('fs').readFileSync(require('path').join(__dirname, 'club_aliases.json'), 'utf8')); } catch (_) { return {}; }
@@ -794,6 +884,7 @@ const server = http.createServer(async (req, res) => {
         'upload.wikimedia.org',
         'thumb.wikimedia.org',
         'www.bing.com',
+        'media.koraplus.com',
         'espnmedia-cdn.akamaized.net',
       ];
       if (targetUrl.protocol !== 'https:' || !(okHosts.includes(targetUrl.host) || NEWS_IMG.has(targetUrl.toString()))) {
@@ -869,6 +960,21 @@ const server = http.createServer(async (req, res) => {
       if (p === '/api/club/news') return sendJson(res, 200, { items: (await getNews()).items });
       const data = await cached(`squad2:${id}:${slugs.join(',')}:${ex.join(',')}`, 6 * 60 * 60 * 1000, async () => clubSquad(id, slugs, name, (await getNews()).verify));
       return sendJson(res, 200, data);
+    }
+    if (p === '/api/club/kora') {
+      if (u.searchParams.get('probe') === '1') {
+        try { const h = await koraGet('https://koraplus.com/Team/TeamMatchesList?teamId=3114&status=upcoming&page=1&pageSize=5'); return sendJson(res, 200, { ok: true, bytes: h.length, matches: (h.match(/<article class="match"/g) || []).length }); }
+        catch (e) { return sendJson(res, 200, { ok: false, error: String(e.message || e) }); }
+      }
+      const nameAr = (u.searchParams.get('nameAr') || '').slice(0, 60);
+      const t = koraFindTeam(nameAr);
+      if (!t) return sendJson(res, 200, { competitions: [] });
+      try {
+        const data = await cached(`kora1:${t.id}`, 10 * 60 * 1000, () => koraTeamMatches(t.id));
+        return sendJson(res, 200, data);
+      } catch (e) {
+        return sendJson(res, 200, { competitions: [], error: String(e.message || e) });
+      }
     }
     if (p === '/api/club/search') {
       const q0 = (u.searchParams.get('q') || '').trim().slice(0, 60).replace(/[<>&"%]/g, '');
