@@ -899,6 +899,21 @@ const server = http.createServer(async (req, res) => {
     if (p.startsWith('/api/auth/')) {
       return require('./auth.js').handle(req, res, u, p);
     }
+    if (p === '/alahly.png') {
+      // The club's own current crest (alahlyegypt.com/logo.png) replaces ESPN's
+      // pre-2023 badge, which the app used everywhere Al Ahly shows up.
+      return fs.readFile(path.join(__dirname, 'pages', 'alahly.png'), (err, data) => {
+        if (err) {
+          res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+          return res.end('not found');
+        }
+        res.writeHead(200, {
+          'Content-Type': 'image/png',
+          'Cache-Control': 'public, max-age=604800',
+        });
+        res.end(data);
+      });
+    }
     if (p === '/delete-account' || p === '/delete-account.html') {
       return fs.readFile(require('path').join(__dirname, 'pages', 'delete-account.html'), (err, data) => {
         if (err) {
