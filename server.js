@@ -1326,6 +1326,31 @@ const server = http.createServer(async (req, res) => {
       });
       return res.end(text);
     }
+    if (p === '/api/s365/squad') {
+      const home = u.searchParams.get('home') || '';
+      const away = u.searchParams.get('away') || '';
+      const s365 = require('./s365.js');
+      try {
+        const out = await s365.squadFor(home, away);
+        return sendJson(res, 200, out);
+      } catch (e) {
+        return sendJson(res, 502, { ok: false, error: String(e.message || e) });
+      }
+    }
+    if (p === '/api/photo365') {
+      const s365 = require('./s365.js');
+      try {
+        const img = await s365.photo(u.searchParams.get('id'));
+        if (!img) return sendJson(res, 404, { error: 'no photo' });
+        res.writeHead(200, {
+          'Content-Type': img.type,
+          'Cache-Control': 'public, max-age=86400',
+        });
+        return res.end(img.buf);
+      } catch (e) {
+        return sendJson(res, 502, { error: String(e.message || e) });
+      }
+    }
     if (p.startsWith('/api/')) {
       return sendJson(res, 404, { error: 'unknown endpoint' });
     }
