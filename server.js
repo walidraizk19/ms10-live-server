@@ -854,6 +854,9 @@ const server = http.createServer(async (req, res) => {
   const u = new URL(req.url, `http://localhost:${PORT}`);
   const p = u.pathname;
   try {
+    if (p.startsWith('/api/auth/')) {
+      return require('./auth.js').handle(req, res, u, p);
+    }
     if (p === '/health') {
       return sendJson(res, 200, {
         ok: true,
