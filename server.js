@@ -434,10 +434,15 @@ async function clubNews(q, keys, id, slugs, ex) {
         const hay = (title + ' ' + desc).toLowerCase();
         if (!keys.some((k) => hay.includes(k))) continue;
         if (ex.length && ex.some((x) => hay.includes(x))) continue;
+        // Language decided from the feed text first: the publisher page is not
+        // reachable from every host, and a failed fetch must not drop an Arabic
+        // story. A successful fetch can still override this below.
+        const guess = guessLang(title + ' ' + (desc || ''));
+        if (guess !== 'ar' && guess !== 'en') continue;
         items.push({
           title, desc: desc.slice(0, 180), link, source: tag(it, 'News:Source'),
           published: tag(it, 'pubDate') ? new Date(tag(it, 'pubDate')).toISOString() : null,
-          image: img.replace(/^http:/, 'https:') + '&w=700&h=394&c=14', lang: 'ar',
+          image: img.replace(/^http:/, 'https:') + '&w=700&h=394&c=14', lang: guess,
         });
       }
     }
@@ -445,14 +450,15 @@ async function clubNews(q, keys, id, slugs, ex) {
   if (items.length) {
     const queue = items.splice(0, items.length).slice(0, 24);
     const kept = [];
-    await Promise.all(Array.from({ length: 6 }, async () => {
+    await Promise.all(Array.from({ length: 8 }, async () => {
       while (queue.length) {
         const it = queue.shift();
         if (/msn/i.test(it.source || '')) continue;
         const got = await articleImage(it.link);
-        if (!got) continue;
-        it.image = got.img;
-        it.lang = got.lang;
+        if (got) {
+          it.image = got.img;
+          it.lang = got.lang;
+        }
         kept.push(it);
       }
     }));
@@ -479,14 +485,28 @@ async function clubNews(q, keys, id, slugs, ex) {
   const verify = [...items, ...espn];
   if (items.length < 6) items.push(...espn);
   items.sort((a, b) => String(b.published || '').localeCompare(String(a.published || '')));
-  // Arabic or English only, and one card per image / per headline.
+  // Arabic or English only, and one card per image / per headline. Image keys
+  // ignore the query string: the same photo is served with different crop and
+  // resize params, and those are still the same picture on screen.
+  const imgKey = (u) => {
+    try {
+      const x = new URL(String(u));
+      // Resize/crop params change the URL, not the picture; identity params
+      // (Bing's th?id=...) do change it and stay in the key.
+      const drop = new Set(['w', 'h', 'c', 'q', 'quality', 'width', 'height', 'resize', 'fit', 'crop', 'dpr', 'auto', 'pid']);
+      const ps = [...x.searchParams.entries()]
+        .filter(([k]) => !drop.has(k.toLowerCase()))
+        .sort((a, b) => a[0].localeCompare(b[0]));
+      return (x.host + x.pathname + (ps.length ? '?' + ps.map(([k, v]) => k + '=' + v).join('&') : '')).toLowerCase();
+    } catch (_) { return String(u || '').toLowerCase(); }
+  };
   const seenImg = new Set();
   const seenTitle = new Set();
   const out = [];
   for (const it of items) {
     const lg = it.lang || guessLang(it.title + ' ' + (it.desc || ''));
     if (lg !== 'ar' && lg !== 'en') continue;
-    const key = String(it.image || '');
+    const key = it.image ? imgKey(it.image) : '';
     const tkey = String(it.title || '').toLowerCase().replace(/[^a-z0-9؀-ۿ]+/g, ' ').trim();
     if (key && seenImg.has(key)) continue;
     if (tkey && seenTitle.has(tkey)) continue;
@@ -845,7 +865,7 @@ const server = http.createServer(async (req, res) => {
       const ex = lowers(u.searchParams.get('ex'));
       const slugs = (u.searchParams.get('slugs') || '').split(',').filter((x) => /^[a-z]{2,5}\.[0-9a-z_.]+$/.test(x) && x.length <= 30).slice(0, 8);
       if (!/^\d+$/.test(id) || !slugs.length || q.length < 2 || !keys.length) return sendJson(res, 400, { error: 'bad club' });
-      const getNews = () => cached(`clubnews5:${q}:${id}:${keys.join(',')}:${ex.join(',')}`, 10 * 60 * 1000, () => clubNews(q, keys, id, slugs, ex));
+      const getNews = () => cached(`clubnews6:${q}:${id}:${keys.join(',')}:${ex.join(',')}`, 10 * 60 * 1000, () => clubNews(q, keys, id, slugs, ex));
       if (p === '/api/club/news') return sendJson(res, 200, { items: (await getNews()).items });
       const data = await cached(`squad2:${id}:${slugs.join(',')}:${ex.join(',')}`, 6 * 60 * 60 * 1000, async () => clubSquad(id, slugs, name, (await getNews()).verify));
       return sendJson(res, 200, data);
