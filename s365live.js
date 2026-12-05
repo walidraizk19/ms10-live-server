@@ -138,7 +138,9 @@ async function resolve(home, away, startUtc) {
         best = g;
       }
     }
-    if (bestGap > 6 * 3600 * 1000) {
+    // A generous window: kickoff times drift between providers and a match
+    // that has run long can sit hours from the scheduled time.
+    if (bestGap > 12 * 3600 * 1000) {
       return cacheSet(key, null, 30 * 60 * 1000);
     }
   }
