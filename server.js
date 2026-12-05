@@ -237,6 +237,57 @@ async function clubBio(name) {
   return { bio: { text, founded, founders, honours, nameAr: arTitle, source: 'Wikipedia / Wikidata' } };
 }
 
+
+// ---------- Arabic club alias lookup (local list + fuzzy) ----------
+const CLUB_ALIASES = (() => {
+  try { return JSON.parse(require('fs').readFileSync(require('path').join(__dirname, 'club_aliases.json'), 'utf8')); } catch (_) { return {}; }
+})();
+function arNorm(t) {
+  return t
+    .replace(/[\u064B-\u065F\u0670\u0640]/g, '')
+    .replace(/[أإآٱ]/g, 'ا').replace(/ة/g, 'ه').replace(/ى/g, 'ي').replace(/ؤ/g, 'و').replace(/ئ/g, 'ي')
+    .toLowerCase().replace(/[^\u0600-\u06FFa-z0-9 ]/g, ' ')
+    .split(/\s+/).filter(Boolean)
+    .filter((w) => w !== 'نادي' && w !== 'فريق' && w !== 'club')
+    .map((w) => (w.length > 3 && w.startsWith('ال') ? w.slice(2) : w))
+    .join(' ');
+}
+const ALIAS_INDEX = Object.entries(CLUB_ALIASES).map(([ar, en]) => ({ n: arNorm(ar), en }));
+function lev(a, b) {
+  const m = a.length, n = b.length;
+  if (Math.abs(m - n) > 3) return 99;
+  let prev = Array.from({ length: n + 1 }, (_, j) => j);
+  for (let i = 1; i <= m; i++) {
+    const cur = [i];
+    for (let j = 1; j <= n; j++) cur[j] = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+    prev = cur;
+  }
+  return prev[n];
+}
+function aliasLookup(q) {
+  const n = arNorm(q);
+  if (!n) return null;
+  const ns = n.replace(/ /g, '');
+  let hit = ALIAS_INDEX.find((x) => x.n === n || x.n.replace(/ /g, '') === ns);
+  if (hit) return hit.en;
+  // fuzzy: small edit distance, relative to length
+  let best = null, bestD = 99;
+  for (const x of ALIAS_INDEX) {
+    const xs = x.n.replace(/ /g, '');
+    const d = lev(ns, xs);
+    const lim = xs.length <= 5 ? 1 : xs.length <= 9 ? 2 : 3;
+    if (d <= lim && d < bestD) { best = x; bestD = d; }
+  }
+  if (best) return best.en;
+  // containment (typed part of a longer name, or a longer phrase around a known club): shortest alias wins
+  if (ns.length >= 4) {
+    const c = ALIAS_INDEX.filter((x) => { const xs = x.n.replace(/ /g, ''); return xs.startsWith(ns) || (xs.length >= 5 && ns.includes(xs)) || (ns.length >= 5 && xs.includes(ns)); })
+      .sort((a, b) => a.n.length - b.n.length)[0];
+    if (c) return c.en;
+  }
+  return null;
+}
+
 // ---------- Google News RSS ----------
 const NEWS_QUERIES = {
   all: 'كرة القدم',
@@ -487,7 +538,7 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, data);
     }
     if (p === '/api/club/bio') {
-      if (process.env.CLUB_BIO !== '1') return sendJson(res, 404, { error: 'disabled' });
+      if (process.env.CLUB_BIO === '0') return sendJson(res, 404, { error: 'disabled' });
       const name = (u.searchParams.get('name') || '').trim().slice(0, 60);
       if (name.length < 2) return sendJson(res, 400, { error: 'bad name' });
       const data = await cached(`bio:${name.toLowerCase()}`, 7 * 24 * 60 * 60 * 1000, () => clubBio(name));
@@ -496,7 +547,7 @@ const server = http.createServer(async (req, res) => {
     if (p === '/api/club/search') {
       const q0 = (u.searchParams.get('q') || '').trim().slice(0, 60).replace(/[<>&"%]/g, '');
       if (q0.length < 2) return sendJson(res, 200, { items: [] });
-      const data = await cached(`clubsearch3:${q0.toLowerCase()}`, 60 * 60 * 1000, async () => {
+      const data = await cached(`clubsearch4:${q0.toLowerCase()}`, 60 * 60 * 1000, async () => {
         const espnBest = async (q) => {
           const r = await fetch(
             `https://site.web.api.espn.com/apis/common/v3/search?query=${encodeURIComponent(q)}&limit=25&type=team`,
@@ -524,10 +575,17 @@ const server = http.createServer(async (req, res) => {
         const norm = (t) => t.toLowerCase().replace(/[^a-z0-9\u00c0-\u024f ]/g, ' ').split(' ').filter((x) => x.length > 2 && !['club', 'the', 'football'].includes(x));
         const out = (c) => JSON.stringify({ items: c ? [{ id: String(c.it.id), name: c.nm, slug: c.lg, logo: `https://a.espncdn.com/i/teamlogos/soccer/500/${c.it.id}.png` }] : [] });
         if (!/[\u0600-\u06FF]/.test(q0)) return out(await espnBest(q0));
+        // Arabic query: local alias list (+ fuzzy) first, then Arabic Wikipedia as a fallback
+        const aliasEn = aliasLookup(q0);
+        if (aliasEn) {
+          const c = await espnBest(aliasEn);
+          if (c) return out(c);
+        }
         // Arabic query: Arabic Wikipedia search -> English title (follows redirects) -> ESPN
-        const w = await wikiJson(
+        let w;
+        try { w = await wikiJson(
           `https://ar.wikipedia.org/w/api.php?action=query&list=search&srsearch=${encodeURIComponent(q0)}&srlimit=4&format=json`
-        );
+        ); } catch (_) { return out(null); }
         for (const hit of (w.query && w.query.search) || []) {
           const l = await wikiJson(
             `https://ar.wikipedia.org/w/api.php?action=query&titles=${encodeURIComponent(hit.title)}&redirects=1&prop=langlinks&lllang=en&lllimit=1&format=json`
