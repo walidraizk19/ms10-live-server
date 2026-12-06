@@ -456,7 +456,16 @@ async function clubCoach(name) {
 }
 
 // ---------- Club squad (ESPN roster + Wikipedia photos + Wikidata coach) and club news ----------
-const POS_AR = { Goalkeeper: 'حراس المرمى', Defender: 'المدافعون', Midfielder: 'لاعبو الوسط', Forward: 'المهاجمون' };
+const POS_AR = { Goalkeeper: 'حراس المرمى', Defender: 'المدافعون', Midfielder: 'لاعبو الوسط', Forward: 'المهاجمون', Other: 'لاعبون' };
+// 365 names positions differently per competition ("Attacker" in the Egyptian
+// squads, "Forward" elsewhere). Nothing is dropped: an unknown name lands in
+// "Other" rather than vanishing from the squad.
+const POS_BUCKET = {
+  Goalkeeper: 'Goalkeeper', Defender: 'Defender', Midfielder: 'Midfielder', Forward: 'Forward',
+  Attacker: 'Forward', Winger: 'Forward', Striker: 'Forward',
+  'Centre-Back': 'Defender', 'Center-Back': 'Defender', 'Full-Back': 'Defender', 'Left Back': 'Defender', 'Right Back': 'Defender',
+  'Defensive Midfielder': 'Midfielder', 'Attacking Midfielder': 'Midfielder', 'Central Midfielder': 'Midfielder',
+};
 async function playerPhotos(players) {
   // Wikipedia page image, accepted only when the page description says footballer
   // and the birth year matches ESPN's date of birth (no wrong-person photos).
@@ -891,6 +900,52 @@ async function egyCompetitions() {
   };
 }
 
+// ---- Egyptian squad with 365 photos ----
+// 365 competitor id for an Egyptian club: matched by name against the Egyptian
+// Premier League table 365 publishes, so the ids stay 365's own.
+async function egy365Teams() {
+  return cached('egy:365teams1', 12 * 60 * 60 * 1000, async () => {
+    const r = await fetch('https://webws.365scores.com/web/standings/?appTypeId=5&langId=1&timezoneName=Africa%2FCairo&competitions=552', { headers: { 'User-Agent': 'ms10-live-server/1.4' } });
+    if (!r.ok) throw new Error(`365 standings HTTP ${r.status}`);
+    const j = await r.json();
+    const rows = ((j.standings || [])[0] || {}).rows || [];
+    return rows.map((x) => ({ id: x.competitor.id, name: String(x.competitor.name || '').toLowerCase() }));
+  });
+}
+
+// Squad for an Egyptian club, with 365's own athlete photos. 365 serves one
+// image per athlete id; a missing one 404s and the app draws a letter circle.
+// No other photo source is ever consulted here.
+async function egySquad(nameAr) {
+  const want = String(nameAr || '').trim();
+  const club = EGYPT_CLUBS.find(([, ar]) => ar === want) ||
+    EGYPT_CLUBS.find(([, ar]) => ar && want && (ar.includes(want) || want.includes(ar)));
+  if (!club) return { club: want, groups: [], total: 0, source: '365' };
+  let teams = [];
+  try { teams = await egy365Teams(); } catch (_) { teams = []; }
+  const aliases = club[2];
+  const hit = teams.find((t) => aliases.some((a) => t.name === a || (a.length > 4 && t.name.includes(a))));
+  if (!hit) return { club: club[1], groups: [], total: 0, source: '365' };
+  const r = await fetch(`https://webws.365scores.com/web/squads/?appTypeId=5&langId=1&timezoneName=Africa%2FCairo&competitors=${hit.id}`, { headers: { 'User-Agent': 'ms10-live-server/1.4' } });
+  if (!r.ok) throw new Error(`365 squad HTTP ${r.status}`);
+  const j = await r.json();
+  const ath = ((j.squads || [])[0] || {}).athletes || [];
+  const players = ath.map((a) => ({
+    id: String(a.id),
+    name: a.name || '',
+    jersey: a.jerseyNum == null ? '' : String(a.jerseyNum),
+    pos: (a.position || {}).name || '',
+    age: a.age || null,
+    photo: `${SELF}/api/photo365?id=${a.id}`,
+  }));
+  const groups = [];
+  for (const [en, ar] of Object.entries(POS_AR)) {
+    const list = players.filter((p) => (POS_BUCKET[p.pos] || 'Other') === en).sort((a, b) => (+a.jersey || 99) - (+b.jersey || 99));
+    if (list.length) groups.push({ pos: en, title: ar, players: list });
+  }
+  return { club: club[1], competitorId: hit.id, groups, total: players.length, source: '365' };
+}
+
 function koraFindTeam(nameAr) {
   const n = arNorm(nameAr || '');
   if (!n) return null;
@@ -1300,6 +1355,12 @@ const server = http.createServer(async (req, res) => {
       const getNews = () => cached(`clubnews6:${q}:${id}:${keys.join(',')}:${ex.join(',')}`, 10 * 60 * 1000, () => clubNews(q, keys, id, slugs, ex));
       if (p === '/api/club/news') return sendJson(res, 200, { items: (await getNews()).items });
       const data = await cached(`squad3:${id}:${slugs.join(',')}:${ex.join(',')}`, 6 * 60 * 60 * 1000, async () => clubSquad(id, slugs, name, (await getNews()).verify));
+      return sendJson(res, 200, data);
+    }
+    if (p === '/api/egy/squad') {
+      const nm = (u.searchParams.get('name') || '').trim().slice(0, 40);
+      if (nm.length < 2) return sendJson(res, 400, { error: 'bad name' });
+      const data = await cached(`egy:squad:${nm}`, 6 * 60 * 60 * 1000, () => egySquad(nm));
       return sendJson(res, 200, data);
     }
     if (p === '/api/egy/competitions') {
