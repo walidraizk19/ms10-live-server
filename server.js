@@ -276,14 +276,24 @@ const NAME365_AR = {
   // 365 answers these two in Arabic but with the wrong name: "Estudiantes" is
   // Estudiantes de Rio Cuarto, a different club from Estudiantes de La Plata in
   // the other zone, and "Tigre Athletic" is not the club's name.
-  'إستوديانتيس': 'إستوديانتس (ريو كوارتو)',
   'تيجري الرياضي': 'تيجر',
+  'اتلتيكو توكومان': 'أتلتيكو توكومان',
+  'خيمناسيا دي لا بلتا': 'خيمناسيا دي لا بلاتا',
 };
 
-function name365Ar(raw) {
+// 365 competitor id -> the club it actually is. 365 puts the bare
+// "Estudiantes" label on the La Plata side and leaves the Rio Cuarto side in
+// Latin, so identity is settled by id, not by the label.
+const NAME365_BY_ID = {
+  '867': 'إستوديانتس دي لا بلاتا',
+  '17405': 'إستوديانتس (ريو كوارتو)',
+};
+
+function name365Ar(raw, id) {
+  const byId = NAME365_BY_ID[String(id || '')];
+  if (byId) return byId;
   const name = String(raw || '');
-  const key = name.trim().toLowerCase();
-  return NAME365_AR[key] || name;
+  return NAME365_AR[name.trim().toLowerCase()] || name;
 }
 
 async function standings365(SELF, comp) {
@@ -317,7 +327,7 @@ async function standings365(SELF, comp) {
       return {
         team: {
           id: String(c.id || ''),
-          displayName: name365Ar(c.name),
+          displayName: name365Ar(c.name, c.id),
           logos: c.id ? [{ href: `${SELF}/api/crest365id?id=${c.id}` }] : [],
         },
         stats: [
