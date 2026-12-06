@@ -273,7 +273,11 @@ const NAME365_AR = {
   'barracas central': 'باراكاس سنترال',
   'sarmiento junin': 'سارميينتو (خونين)',
   'aldosivi': 'ألدوسيفي',
-  'estudiantes rio cuarto': 'إستوديانتس دي لا بلتا',
+  // 365 answers these two in Arabic but with the wrong name: "Estudiantes" is
+  // Estudiantes de Rio Cuarto, a different club from Estudiantes de La Plata in
+  // the other zone, and "Tigre Athletic" is not the club's name.
+  'إستوديانتيس': 'إستوديانتس (ريو كوارتو)',
+  'تيجري الرياضي': 'تيجر',
 };
 
 function name365Ar(raw) {
