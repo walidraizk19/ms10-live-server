@@ -176,4 +176,24 @@ async function squad(self, competitorId) {
   });
 }
 
-module.exports = { COMPS, comp, list, squad };
+/** Every club 365 lists in the African competitions we carry, by name. This is
+ * our own name -> 365 id map, so a crest lookup does not depend on 365's global
+ * search, which does not know most of these clubs. */
+async function clubIndex(self) {
+  return cached('caf:index', 6 * 60 * 60 * 1000, async () => {
+    const out = [];
+    for (const meta of COMPS) {
+      try {
+        const c = await comp(self, meta.id);
+        for (const group of (c && c.standings) || []) {
+          for (const r of group.rows || []) {
+            if (r.id && r.name) out.push({ id: r.id, name: r.name });
+          }
+        }
+      } catch (_) { /* next competition */ }
+    }
+    return out;
+  });
+}
+
+module.exports = { COMPS, comp, list, squad, clubIndex };

@@ -141,12 +141,31 @@ const ESPN_TEAMLOGO = 'https://a.espncdn.com/i/teamlogos/';
 // Every variant keeps the whole club name - a shortened name could match a
 // different club, and a wrong badge is worse than no badge.
 const CREST_NOISE = /\b(fc|cf|sc|sk|ssc|ac|afc|cd|ca|sv|tsg|as|us|ss|srl|club|de|futebol|calcio|futbol)\b/gi;
+
+// Names where the two providers are not spelling variants but different words
+// for the same club. Every line here was checked one by one against 365: the
+// alias returns their crest. Anything ambiguous is left out on purpose - a
+// wrong badge is worse than none.
+const CREST_ALIAS = {
+  'paris saint-germain': 'PSG',
+  'paris saint germain': 'PSG',
+  'stade rennais': 'Rennes',
+  'fc cologne': '1. FC Köln',
+  'al fayha': 'Al Feiha',
+  'lafc': 'Los Angeles FC',
+  'feyenoord rotterdam': 'Feyenoord',
+  'red bull new york': 'New York Red Bulls',
+  'aj auxerre': 'Auxerre',
+  'lille': 'Lille OSC',
+};
 function crestVariants(team) {
   const out = [];
   const add = (x) => {
     const v = String(x || '').replace(/\s+/g, ' ').trim();
     if (v.length >= 3 && !out.includes(v)) out.push(v);
   };
+  const alias = CREST_ALIAS[String(team || '').toLowerCase().replace(/\s+/g, ' ').trim()];
+  if (alias) add(alias);
   add(team);
   const noParen = String(team || '').replace(/\([^)]*\)/g, ' ');
   add(noParen);
@@ -2082,6 +2101,39 @@ const server = http.createServer(async (req, res) => {
           out = null;
         }
         if (out) break;
+      }
+      // African clubs are in our own 365-backed index even when 365's global
+      // search cannot find them by name.
+      if (!out) {
+        try {
+          const caf = require('./caf365.js');
+          const idx = await caf.clubIndex(SELF);
+          const clean = (x) => String(x || '').toLowerCase().replace(/[^a-z0-9 ]/g, ' ').replace(/\s+/g, ' ').trim();
+          const want = clean(team);
+          // Exact name first.
+          let hit = idx.find((c) => clean(c.name) === want) || null;
+          // Then the one case 365's short names allow without guessing: a
+          // single distinctive word on their side ("Esperance ST", "Pyramids",
+          // "Colombe") that appears as a whole word in our name and is unique
+          // in the index. Two clubs sharing that word stay unresolved.
+          if (!hit) {
+            const words = want.split(' ').filter(Boolean);
+            const cands = idx.filter((c) => {
+              const theirs = clean(c.name).split(' ').filter((t) => t.length >= 5);
+              return theirs.length === 1 && words.includes(theirs[0]);
+            });
+            const byWord = new Map();
+            for (const c of cands) {
+              const w = clean(c.name).split(' ').filter((t) => t.length >= 5)[0];
+              byWord.set(w, (byWord.get(w) || 0) + 1);
+            }
+            hit = cands.find((c) => {
+              const w = clean(c.name).split(' ').filter((t) => t.length >= 5)[0];
+              return byWord.get(w) === 1;
+            }) || null;
+          }
+          if (hit) out = await s365.crest(hit.id);
+        } catch (_) { /* no index this time */ }
       }
       if (!out) return sendJson(res, 404, { error: 'no crest' });
       res.writeHead(200, {
