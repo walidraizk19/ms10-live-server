@@ -995,7 +995,8 @@ const server = http.createServer(async (req, res) => {
         res.writeHead(200, {
           'Content-Type': ct,
           'Access-Control-Allow-Origin': '*',
-          'Cache-Control': 'public, max-age=86400',
+          // Private: 365's image stays between us and the phone, not in shared caches.
+          'Cache-Control': 'private, max-age=86400',
         });
         return res.end(Buffer.from(b64, 'base64'));
       } catch (_) {

@@ -7,6 +7,19 @@ const IMG = 'https://imagecache.365scores.com/image/upload/f_png,w_300/v1/Athlet
 const API = 'https://webws.365scores.com/web';
 
 const _cache = new Map(); // key -> {at, value}
+// Bounded: this holds image bytes, so it is a short-lived cache, not a store.
+// Oldest entries go first once we pass the cap.
+const MAX_PHOTOS = 300;
+
+function capPhotos() {
+  if (_cache.size <= MAX_PHOTOS) return;
+  const photos = [..._cache.entries()]
+    .filter(([k]) => k.startsWith('photo:'))
+    .sort((a, b) => a[1].at - b[1].at);
+  for (let i = 0; i < photos.length && _cache.size > MAX_PHOTOS; i++) {
+    _cache.delete(photos[i][0]);
+  }
+}
 
 async function getJson(url) {
   const r = await fetch(url, {
@@ -104,6 +117,7 @@ async function photo(athleteId) {
   const buf = Buffer.from(await r.arrayBuffer());
   const value = { type: r.headers.get('content-type') || 'image/png', buf };
   _cache.set(key, { at: Date.now(), value });
+  capPhotos();
   return value;
 }
 
