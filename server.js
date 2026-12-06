@@ -1527,5 +1527,15 @@ const server = http.createServer(async (req, res) => {
 
 server.listen(PORT, () => {
   console.log(`ms10-live-server listening on :${PORT}`);
-  require('./fcm').start();
+  // The notifier needs three things that live in this file: the roster
+  // statistics the app's top-scorer card uses, the 365 squad lookup the app
+  // uses for photos, and our own public base for the photo URL.
+  require('./fcm').start({
+    rosterStats,
+    squadFor: (home, away) => require('./s365.js').squadFor(home, away),
+    self: SELF,
+  });
 });
+
+// Exposed for the offline probe that measures the goal card fields on real matches.
+module.exports = { rosterStats };
