@@ -25,6 +25,56 @@ const APK_URL =
 // answers with 365's crest for the club, and only falls back to the ESPN crest
 // (then to nothing, which the app draws as a monogram) when 365 has none.
 const SELF = process.env.PUBLIC_BASE || 'https://ms10-live-server.onrender.com';
+
+// Competition slugs that are friendlies or one-off tournaments. A club whose
+// ESPN record points at one of these is shown without a league: opening it
+// would put the club in the wrong competition.
+const FRIENDLY_SLUG = /joan_gamper|friendly|friendlies|club_friendly|trophy|cup_of|supercup/i;
+
+// Egyptian clubs, by the names people actually search for. ESPN's record for
+// these is unreliable (Al Ahly is filed under the Joan Gamper Trophy), so they
+// are answered from the Egyptian league's own team list instead.
+const EGYPT_CLUBS = [
+  ['3114', 'الأهلي', ['al ahly', 'ahly', 'alahly', 'al-ahly', 'الأهلي']],
+  ['3178', 'الزمالك', ['zamalek', 'zamelk', 'الزمالك']],
+  ['3145', 'بيراميدز', ['pyramids', 'pyramids fc', 'بيراميدز']],
+  ['3323', 'الإسماعيلي', ['ismaily', 'ismaili', 'el ismaily', 'الإسماعيلي']],
+  ['3198', 'المصري', ['al masry', 'el masry', 'masry', 'المصري']],
+  ['3289', 'الشرقية إنبي', ['enppi', 'enppi sc', 'إنبي']],
+  ['3291', 'سيراميكا كليوباترا', ['ceramica cleopatra', 'ceramica', 'سيراميكا كليوباترا']],
+  ['3311', 'سموحة', ['smouha', 'smouha sc', 'سموحة']],
+  ['3328', 'الجونة', ['el gouna', 'gouna', 'الجونة']],
+  ['3321', 'البنك الأهلي', ['national bank', 'national bank of egypt', 'البنك الأهلي']],
+  ['3333', 'مودرن سبورت', ['modern sport', 'modern future', 'future fc', 'مودرن سبورت']],
+  ['3306', 'زد إف سي', ['zed', 'zed fc', 'زد إف سي']],
+  ['3308', 'الاتحاد السكندري', ['ittihad alexandria', 'el ittihad', 'الاتحاد السكندري']],
+  ['3284', 'طلائع الجيش', ['tala ea el gaish', 'tala\'ea el gaish', 'el gaish', 'طلائع الجيش']],
+  ['3312', 'غزل المحلة', ['ghazl el mahalla', 'mahalla', 'غزل المحلة']],
+  ['3320', 'فاركو', ['pharco', 'pharco fc', 'فاركو']],
+  ['3326', 'بلدية المحلة', ['baladiyat el mahalla', 'baladiya', 'بلدية المحلة']],
+  ['3305', 'وادي دجلة', ['wadi degla', 'وادي دجلة']],
+  ['3335', 'المقاولون العرب', ['al mokawloon', 'mokawloon', 'المقاولون العرب']],
+  ['3307', 'مصر للتأمين', ['misr lel ta meen', 'masr insurance', 'مصر للتأمين']],
+];
+
+function egyptClub(q) {
+  const n = String(q || '').toLowerCase().replace(/\s+/g, ' ').trim();
+  if (!n) return null;
+  for (const [id, nameAr, names] of EGYPT_CLUBS) {
+    if (names.some((x) => x === n || (x.length > 4 && n.includes(x)))) {
+      return JSON.stringify({
+        items: [{
+          id,
+          name: nameAr,
+          slug: 'egy.1',
+          egypt: true,
+          logo: `${SELF}/api/crest365?team=${encodeURIComponent(nameAr)}`,
+        }],
+      });
+    }
+  }
+  return null;
+}
 const ESPN_TEAMLOGO = 'https://a.espncdn.com/i/teamlogos/';
 
 function crestUrl(name, dateHint) {
@@ -1088,8 +1138,16 @@ const server = http.createServer(async (req, res) => {
     }
     if (p === '/api/club/bio') {
       if (process.env.CLUB_BIO === '0') return sendJson(res, 404, { error: 'disabled' });
-      const name = (u.searchParams.get('name') || '').trim().slice(0, 60);
+      let name = (u.searchParams.get('name') || '').trim().slice(0, 60);
       if (name.length < 2) return sendJson(res, 400, { error: 'bad name' });
+      // A bio is looked up by its English title, so an Arabic club name is
+      // translated first: "الأهلي" on its own finds nothing, "Al Ahly" finds the
+      // full article.
+      if (/[\u0600-\u06FF]/.test(name)) {
+        const hit = EGYPT_CLUBS.find((c) => c[1] === name || c[2].includes(name));
+        const alias = hit ? hit[2][0] : aliasLookup(name);
+        if (alias) name = alias;
+      }
       // Cache policy: a real bio is stable for a week, but a miss is often just
       // a Wikipedia rate-limit blip on our shared egress IP, so retry misses soon.
       const staticBio = staticBioFor(name);
@@ -1146,7 +1204,7 @@ const server = http.createServer(async (req, res) => {
     if (p === '/api/club/search') {
       const q0 = (u.searchParams.get('q') || '').trim().slice(0, 60).replace(/[<>&"%]/g, '');
       if (q0.length < 2) return sendJson(res, 200, { items: [] });
-      const data = await cached(`clubsearch4:${q0.toLowerCase()}`, 60 * 60 * 1000, async () => {
+      const data = await cached(`clubsearch5:${q0.toLowerCase()}`, 60 * 60 * 1000, async () => {
         const espnBest = async (q) => {
           const r = await fetch(
             `https://site.web.api.espn.com/apis/common/v3/search?query=${encodeURIComponent(q)}&limit=25&type=team`,
@@ -1172,7 +1230,23 @@ const server = http.createServer(async (req, res) => {
           return best ? best.c : null;
         };
         const norm = (t) => t.toLowerCase().replace(/[^a-z0-9\u00c0-\u024f ]/g, ' ').split(' ').filter((x) => x.length > 2 && !['club', 'the', 'football'].includes(x));
-        const out = (c) => JSON.stringify({ items: c ? [{ id: String(c.it.id), name: c.nm, slug: c.lg, logo: `https://a.espncdn.com/i/teamlogos/soccer/500/${c.it.id}.png` }] : [] });
+        // Crests come from 365 like everywhere else, and a club whose ESPN record
+        // points at a friendly or a mis-mapped competition gets no league at all
+        // rather than a link that would open the wrong one.
+        const out = (c) => {
+          if (!c) return JSON.stringify({ items: [] });
+          const lg = /^[a-z]{2,5}\.[0-9a-z_.]+$/.test(c.lg) && !FRIENDLY_SLUG.test(c.lg) ? c.lg : '';
+          return JSON.stringify({
+            items: [{
+              id: String(c.it.id),
+              name: c.nm,
+              slug: lg,
+              logo: `${SELF}/api/crest365?team=${encodeURIComponent(c.nm)}`,
+            }],
+          });
+        };
+        const eg = egyptClub(q0);
+        if (eg) return eg;
         if (!/[\u0600-\u06FF]/.test(q0)) return out(await espnBest(q0));
         // Arabic query: local alias list (+ fuzzy) first, then Arabic Wikipedia as a fallback
         const aliasEn = aliasLookup(q0);
