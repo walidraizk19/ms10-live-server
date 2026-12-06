@@ -58,10 +58,11 @@ const EGYPT_CLUBS = [
 ];
 
 function egyptClub(q) {
-  const n = String(q || '').toLowerCase().replace(/\s+/g, ' ').trim();
+  const n = arNorm(q);
   if (!n) return null;
   for (const [id, nameAr, names] of EGYPT_CLUBS) {
-    if (names.some((x) => x === n || (x.length > 4 && n.includes(x)))) {
+    const forms = names.map(arNorm).concat([arNorm(nameAr)]);
+    if (forms.some((x) => x && (x === n || (x.length > 3 && n.includes(x))))) {
       return JSON.stringify({
         items: [{
           id,
@@ -75,6 +76,64 @@ function egyptClub(q) {
   }
   return null;
 }
+// Arabic is typed a dozen ways: "الأهلي", "الاهلي", "الأهلى", "اهلي". Compare
+// the letters that actually matter, not the spelling.
+function arNorm(t) {
+  return String(t || '')
+    .replace(/[\u064B-\u0652\u0640]/g, '')
+    .replace(/[\u0623\u0625\u0622\u0671]/g, '\u0627')
+    .replace(/\u0649/g, '\u064A')
+    .replace(/\u0629/g, '\u0647')
+    .replace(/\u0624/g, '\u0648')
+    .replace(/\u0626/g, '\u064A')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase();
+}
+
+// A competition a club page can honestly open on: no friendlies, no women's
+// sides, no youth or reserve leagues.
+function usableLeague(lg) {
+  if (!lg || !/^[a-z]{2,6}\.[0-9a-z_.]+$/.test(lg)) return false;
+  if (FRIENDLY_SLUG.test(lg)) return false;
+  if (/\.w(\.|$)/.test(lg)) return false;
+  if (/(youth|reserve|academy|u1[5-9]|u2[0-3])/.test(lg)) return false;
+  return true;
+}
+
+// ESPN files a club under whichever competition it last touched, which for a
+// lot of African and South American clubs is a friendly (Al Ahly comes back as
+// esp.joan_gamper). The club's own league list is the honest answer.
+async function espnTeamLeagues(id) {
+  if (!/^\d+$/.test(String(id || ''))) return [];
+  try {
+    return await cached(`teamleagues:${id}`, 24 * 60 * 60 * 1000, async () => {
+      const r = await fetch(
+        `https://sports.core.api.espn.com/v2/sports/soccer/teams/${id}/leagues`,
+        { headers: { 'User-Agent': 'ms10-live-server/1.5' } }
+      );
+      if (!r.ok) return [];
+      const j = await r.json();
+      return (j.items || [])
+        .map((i) => String((i && i.$ref) || '').split('/leagues/')[1] || '')
+        .map((x) => x.split('?')[0])
+        .filter(usableLeague);
+    });
+  } catch (_) {
+    return [];
+  }
+}
+
+// The league a club page should open on: its top division if it has one, else
+// the first competition ESPN lists it in.
+async function bestLeagueFor(id, current) {
+  if (usableLeague(current)) return current;
+  const all = await espnTeamLeagues(id);
+  if (!all.length) return '';
+  const top = all.find((x) => /^[a-z]{2,6}\.1$/.test(x));
+  return top || all[0];
+}
+
 const ESPN_TEAMLOGO = 'https://a.espncdn.com/i/teamlogos/';
 
 function crestUrl(name, dateHint) {
@@ -1484,6 +1543,17 @@ const server = http.createServer(async (req, res) => {
         return sendJson(res, 200, { competitions: [], error: String(e.message || e) });
       }
     }
+    if (p === '/api/club/leagues') {
+      const id = (u.searchParams.get('id') || '').trim();
+      if (!/^\d+$/.test(id)) return sendJson(res, 400, { error: 'bad id' });
+      const data = await cached(`clubleagues:${id}`, 24 * 60 * 60 * 1000, async () => {
+        const all = await espnTeamLeagues(id);
+        const best = all.find((x) => /^[a-z]{2,6}\.1$/.test(x)) || all[0] || '';
+        return JSON.stringify({ leagues: all, slug: best });
+      });
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Access-Control-Allow-Origin': '*' });
+      return res.end(data);
+    }
     if (p === '/api/club/search') {
       const q0 = (u.searchParams.get('q') || '').trim().slice(0, 60).replace(/[<>&"%]/g, '');
       if (q0.length < 2) return sendJson(res, 200, { items: [] });
@@ -1516,9 +1586,9 @@ const server = http.createServer(async (req, res) => {
         // Crests come from 365 like everywhere else, and a club whose ESPN record
         // points at a friendly or a mis-mapped competition gets no league at all
         // rather than a link that would open the wrong one.
-        const out = (c) => {
+        const out = async (c) => {
           if (!c) return JSON.stringify({ items: [] });
-          const lg = /^[a-z]{2,5}\.[0-9a-z_.]+$/.test(c.lg) && !FRIENDLY_SLUG.test(c.lg) ? c.lg : '';
+          const lg = await bestLeagueFor(c.it.id, c.lg);
           return JSON.stringify({
             items: [{
               id: String(c.it.id),
@@ -1530,12 +1600,12 @@ const server = http.createServer(async (req, res) => {
         };
         const eg = egyptClub(q0);
         if (eg) return eg;
-        if (!/[\u0600-\u06FF]/.test(q0)) return out(await espnBest(q0));
+        if (!/[\u0600-\u06FF]/.test(q0)) return await out(await espnBest(q0));
         // Arabic query: local alias list (+ fuzzy) first, then Arabic Wikipedia as a fallback
         const aliasEn = aliasLookup(q0);
         if (aliasEn) {
           const c = await espnBest(aliasEn);
-          if (c) return out(c);
+          if (c) return await out(c);
         }
         // Arabic query: Arabic Wikipedia search -> English title (follows redirects) -> ESPN
         let w;
@@ -1553,10 +1623,10 @@ const server = http.createServer(async (req, res) => {
           const c = await espnBest(q);
           if (c) {
             const a = norm(q), bt = norm(c.nm);
-            if (a.some((t) => bt.includes(t))) return out(c);
+            if (a.some((t) => bt.includes(t))) return await out(c);
           }
         }
-        return out(null);
+        return await out(null);
       });
       res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Access-Control-Allow-Origin': '*' });
       return res.end(data);
