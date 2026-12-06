@@ -27,10 +27,9 @@ const APK_URL =
 const SELF = process.env.PUBLIC_BASE || 'https://ms10-live-server.onrender.com';
 const ESPN_TEAMLOGO = 'https://a.espncdn.com/i/teamlogos/';
 
-function crestUrl(name, dateHint, espnUrl) {
+function crestUrl(name, dateHint) {
   let out = `${SELF}/api/crest365?team=${encodeURIComponent(name || '')}`;
   if (dateHint) out += `&date=${encodeURIComponent(dateHint)}`;
-  if (espnUrl) out += `&u=${encodeURIComponent(espnUrl)}`;
   return out;
 }
 
@@ -1371,6 +1370,12 @@ const server = http.createServer(async (req, res) => {
         );
         return sendJson(res, 200, { stats: byId });
       } else if (kind === 'playerPhotos') {
+        // Football photos come from 365 only (see /api/s365/squad and
+        // /api/photo365). Walid's rule is "exactly like 365", so no other
+        // photo service is consulted here: a player 365 has no photo for gets
+        // the app's neutral monogram, never someone else's face. Other sports
+        // keep their own source.
+        if (sport === 'soccer') return sendJson(res, 200, { photos: {} });
         // Batch player photos (lineup, H2H cards): one app call, server
         // fans out to TheSportsDB with a 24h per-player cache.
         const team = (u.searchParams.get('team') || '').slice(0, 80);
@@ -1477,33 +1482,17 @@ const server = http.createServer(async (req, res) => {
       }
     }
     if (p === '/api/crest365') {
-      // A club crest: 365's own image when it has one, else the ESPN crest we
-      // were given, else nothing (the app then draws a monogram). Never a
-      // different club's badge.
+      // A club crest, exactly like 365: their own image when they have one for
+      // the club, otherwise nothing at all, and the app draws its neutral
+      // monogram. No second source is consulted - a wrong badge is worse than
+      // no badge. (The old `u=` fallback parameter is accepted and ignored.)
       const team = (u.searchParams.get('team') || '').slice(0, 80);
       const dateHint = (u.searchParams.get('date') || '').slice(0, 30);
-      const fallback = u.searchParams.get('u') || '';
       let out = null;
       try {
         const s365 = require('./s365.js');
         out = await s365.crestForTeam(team, dateHint);
       } catch (_) {}
-      if (!out && fallback) {
-        try {
-          const fu = new URL(fallback);
-          if (fu.protocol === 'https:' && fu.host === 'a.espncdn.com') {
-            const raw = await cached(`crestfb:${fallback}`, 24 * 60 * 60 * 1000, async () => {
-              const r = await fetch(fallback, { headers: { 'User-Agent': 'ms10-live-server/1.4' } });
-              if (!r.ok) throw new Error(`crest HTTP ${r.status}`);
-              const buf = Buffer.from(await r.arrayBuffer());
-              if (buf.length > 2 * 1024 * 1024) throw new Error('too big');
-              return JSON.stringify({ ct: r.headers.get('content-type') || 'image/png', b64: buf.toString('base64') });
-            });
-            const { ct, b64 } = JSON.parse(raw);
-            out = { type: ct, buf: Buffer.from(b64, 'base64') };
-          }
-        } catch (_) {}
-      }
       if (!out) return sendJson(res, 404, { error: 'no crest' });
       res.writeHead(200, {
         'Content-Type': out.type,
