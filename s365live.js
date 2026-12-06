@@ -225,9 +225,12 @@ async function liveGame(gameId) {
   }
 
   const stages = g.stages || [];
-  const atHalf = stages.some(
+  const statusText = String(g.statusText || '').trim();
+  // 365 says "Halftime" (one word), so match the word, not just "HT"/"Half Time".
+  const halfWord = /^(ht|half|halftime|half time|نصف|منتصف)/i.test(statusText);
+  const atHalf = halfWord || (stages.some(
     (s) => /halftime|HT/i.test(String(s.shortName || s.name || '')) &&
-      s.isEnded === true) && /^(HT|Half|منتصف)/i.test(String(g.statusText || ''));
+      s.isEnded !== false) && /half|ht|نصف/i.test(statusText));
 
   const value = {
     gameId: Number(id),
@@ -235,7 +238,7 @@ async function liveGame(gameId) {
     statusGroup: g.statusGroup || '',
     minute: g.gameTimeDisplay || '',
     clock: g.preciseGameTime || g.gameTime || null,
-    halftime: atHalf || /^(HT|Half Time)$/i.test(String(g.statusText || '')),
+    halftime: atHalf,
     home: g.homeCompetitor && g.homeCompetitor.name,
     away: g.awayCompetitor && g.awayCompetitor.name,
     homeId,
