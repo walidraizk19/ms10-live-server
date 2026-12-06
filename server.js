@@ -833,14 +833,24 @@ function ddmmyyyyDash(d) {
 // Every Egyptian competition koraplus lists around today, each with its own logo
 // and the fixtures it shows. Bounded: a fixed 21-day window, a cap per
 // competition, one logo per competition, and the whole answer cached.
+const EGY_WINDOW_BACK = 21;   // days behind today
+const EGY_WINDOW_FORWARD = 45; // days ahead: wide enough for a cup round to show
+
 async function egyCompetitions() {
   const days = [];
   const now = new Date();
-  for (let d = -7; d <= 13; d++) days.push(ddmmyyyyDash(new Date(now.getTime() + d * 86400000)));
+  for (let d = -EGY_WINDOW_BACK; d <= EGY_WINDOW_FORWARD; d++) days.push(ddmmyyyyDash(new Date(now.getTime() + d * 86400000)));
   const merged = new Map();
-  for (const day of days) {
-    let list = [];
-    try { list = await koraDayCompetitions(day); } catch (_) { continue; }
+  // Fetch the days a few at a time: one request per day, and a cold call has to
+  // walk the whole window before it can answer.
+  const lists = [];
+  const POOL = 6;
+  for (let i = 0; i < days.length; i += POOL) {
+    const batch = days.slice(i, i + POOL);
+    const got = await Promise.all(batch.map((day) => koraDayCompetitions(day).catch(() => [])));
+    lists.push(...got);
+  }
+  for (const list of lists) {
     for (const c of list) {
       if (!c.cid || !EGY_COMP.test(c.name) || KORA_SKIP_COMP.test(c.name)) continue;
       if (!merged.has(c.cid)) merged.set(c.cid, { cid: c.cid, name: c.name, events: [] });
@@ -849,7 +859,20 @@ async function egyCompetitions() {
     }
   }
   const comps = [...merged.values()];
+  // What the app shows. koraplus calls the top flight "دوري أورا" (its sponsor
+  // name); the heading stays the league's real name and koraplus's own label
+  // sits underneath, so nothing is hidden.
+  const LABELS = {
+    '215': { title: 'الدوري المصري', subtitle: 'دوري أورا', tier: 'الدوري الممتاز' },
+    '216': { title: 'دوري المحترفين', subtitle: '', tier: 'القسم الثاني' },
+    '213': { title: 'كأس مصر', subtitle: '', tier: 'بطولة كأس' },
+    '214': { title: 'كأس عاصمة مصر', subtitle: '', tier: 'بطولة كأس' },
+  };
   for (const c of comps) {
+    const lab = LABELS[c.cid] || {};
+    c.title = lab.title || c.name;
+    c.subtitle = lab.subtitle || '';
+    c.tier = lab.tier || '';
     c.events.sort((a, b) => a.date.localeCompare(b.date));
     c.events = c.events.slice(0, 40);
     // Proxied through our own image route, never hotlinked by the apps.
@@ -862,7 +885,10 @@ async function egyCompetitions() {
     c.live = c.events.filter((e) => e.state === 'in').length;
   }
   comps.sort((a, b) => (b.live - a.live) || ((a.next ? 0 : 1) - (b.next ? 0 : 1)) || a.name.localeCompare(b.name, 'ar'));
-  return { competitions: comps, days: days.length, source: 'koraplus' };
+  return {
+    competitions: comps, days: days.length, source: 'koraplus',
+    window: { back: EGY_WINDOW_BACK, forward: EGY_WINDOW_FORWARD },
+  };
 }
 
 function koraFindTeam(nameAr) {
@@ -1279,7 +1305,7 @@ const server = http.createServer(async (req, res) => {
     if (p === '/api/egy/competitions') {
       // Egyptian competitions from koraplus, with their own logos. Cached for
       // half an hour: the underlying pages are one request per day in the window.
-      const data = await cached('egy:comps2', 30 * 60 * 1000, egyCompetitions);
+      const data = await cached('egy:comps3', 45 * 60 * 1000, egyCompetitions);
       return sendJson(res, 200, data);
     }
     if (p === '/api/club/kora') {
