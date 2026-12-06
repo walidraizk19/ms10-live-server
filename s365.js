@@ -316,6 +316,44 @@ async function squadFor(home, away, opts) {
     };
   });
 
+  // ESPN and 365 do not always write a name the same way: 365 has
+  // "Rodri Hernandez", ESPN has "Rodri". The app builds its photo map from the
+  // names in this list, so a player whose ESPN name is just the first word
+  // finds no photo and shows a silhouette. Add that first name as an extra
+  // entry, but only when it is unique across both squads, so an alias can
+  // never put one player's face on another player.
+  const firstWord = (n) => String(n || '').trim().split(/\s+/)[0] || '';
+  const seen = new Map();
+  for (const p of players) {
+    const f = norm(firstWord(p.name));
+    if (f) seen.set(f, (seen.get(f) || 0) + 1);
+  }
+  const named = new Set(players.map((p) => norm(p.name)));
+  const aliases = [];
+  for (const p of players) {
+    const first = firstWord(p.name);
+    const f = norm(first);
+    if (!f || f.length < 3) continue;
+    if (String(p.name || '').trim().split(/\s+/).length < 2) continue;
+    if ((seen.get(f) || 0) !== 1) continue;
+    if (named.has(f)) continue;
+    named.add(f);
+    aliases.push({
+      athleteId: p.athleteId,
+      name: first,
+      number: p.number,
+      photo: p.photo,
+      side: p.side,
+      starter: null,
+      position: '',
+      role: '',
+      line: null,
+      fieldPosition: null,
+      alias: true,
+    });
+  }
+  const roster = aliases.length ? players.concat(aliases) : players;
+
   const value = {
     ok: true,
     gameId,
@@ -329,7 +367,7 @@ async function squadFor(home, away, opts) {
       home: (g.homeCompetitor && g.homeCompetitor.lineups && g.homeCompetitor.lineups.formation) || '',
       away: (g.awayCompetitor && g.awayCompetitor.lineups && g.awayCompetitor.lineups.formation) || '',
     },
-    players,
+    players: roster,
   };
   const live = /inprogress|live/i.test(String(g.statusGroup || ''));
   return cSet(key, value, live ? 60 * 1000 : 30 * 60 * 1000);
