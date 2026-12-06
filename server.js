@@ -1838,6 +1838,35 @@ const server = http.createServer(async (req, res) => {
         return sendJson(res, 502, { ok: false, error: String(e.message || e) });
       }
     }
+    if (p === '/api/caf/competitions' || p === '/api/caf/comp' || p === '/api/caf/squad' || p === '/api/crest365id') {
+      // African competitions from 365, keyed on 365 ids end to end.
+      const caf = require('./caf365.js');
+      try {
+        if (p === '/api/caf/competitions') {
+          return sendJson(res, 200, await caf.list(SELF));
+        }
+        if (p === '/api/caf/comp') {
+          const out = await caf.comp(SELF, parseInt(u.searchParams.get('id') || '', 10));
+          return out ? sendJson(res, 200, out) : sendJson(res, 404, { error: 'unknown competition' });
+        }
+        if (p === '/api/caf/squad') {
+          const out = await caf.squad(SELF, u.searchParams.get('competitor'));
+          return out ? sendJson(res, 200, out) : sendJson(res, 400, { error: 'bad competitor' });
+        }
+        // Crest by 365 competitor id: their own image, or nothing at all.
+        const s365 = require('./s365.js');
+        const img = await s365.crest(u.searchParams.get('id'));
+        if (!img) return sendJson(res, 404, { error: 'no crest' });
+        res.writeHead(200, {
+          'Content-Type': img.type,
+          'Cache-Control': 'private, max-age=86400',
+          'Access-Control-Allow-Origin': '*',
+        });
+        return res.end(img.buf);
+      } catch (e) {
+        return sendJson(res, 502, { error: String(e.message || e) });
+      }
+    }
     if (p === '/api/crest365') {
       // A club crest, exactly like 365: their own image when they have one for
       // the club, otherwise nothing at all, and the app draws its neutral
