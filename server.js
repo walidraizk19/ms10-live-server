@@ -946,6 +946,44 @@ async function egySquad(nameAr) {
   return { club: club[1], competitorId: hit.id, groups, total: players.length, source: '365' };
 }
 
+// Egyptian clubs for the picker. Crests come from koraplus, the same source as
+// the competitions page, and every club we know by name is listed even when it
+// has no fixture inside the window, so the picker can never come back empty.
+async function egyTeams() {
+  const byId = new Map();
+  try {
+    const comps = (await egyCompetitions()).competitions || [];
+    for (const c of comps) {
+      for (const e of c.events || []) {
+        for (const side of [e.home, e.away]) {
+          if (!side || !side.id) continue;
+          const cur = byId.get(side.id);
+          if (!cur) {
+            byId.set(side.id, { id: side.id, name: side.name, logo: side.logo || '', top: c.cid === '215' });
+          } else {
+            if (side.logo && !cur.logo) cur.logo = side.logo;
+            if (c.cid === '215') cur.top = true;
+          }
+        }
+      }
+    }
+  } catch (_) {}
+  for (const [koraId, nameAr] of EGYPT_CLUBS) {
+    const id = `kp${koraId}`;
+    if (!byId.has(id)) byId.set(id, { id, name: nameAr, logo: '', top: false });
+  }
+  const teams = [...byId.values()].map((t) => ({
+    id: t.id,
+    name: t.name,
+    nameAr: t.name,
+    logo: t.logo,
+    leagueSlug: 'egy.1',
+    top: !!t.top,
+  }));
+  teams.sort((a, b) => (b.top - a.top) || a.name.localeCompare(b.name, 'ar'));
+  return { teams, count: teams.length, source: 'koraplus' };
+}
+
 function koraFindTeam(nameAr) {
   const n = arNorm(nameAr || '');
   if (!n) return null;
@@ -1361,6 +1399,12 @@ const server = http.createServer(async (req, res) => {
       const nm = (u.searchParams.get('name') || '').trim().slice(0, 40);
       if (nm.length < 2) return sendJson(res, 400, { error: 'bad name' });
       const data = await cached(`egy:squad:${nm}`, 6 * 60 * 60 * 1000, () => egySquad(nm));
+      return sendJson(res, 200, data);
+    }
+    if (p === '/api/egy/teams') {
+      // Egyptian clubs for the first-run picker. Cached for six hours: it is
+      // built from the competitions cache and koraplus' own crests.
+      const data = await cached('egy:teams1', 6 * 60 * 60 * 1000, egyTeams);
       return sendJson(res, 200, data);
     }
     if (p === '/api/egy/competitions') {
