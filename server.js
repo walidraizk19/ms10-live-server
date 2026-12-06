@@ -296,6 +296,55 @@ function name365Ar(raw, id) {
   return NAME365_AR[name.trim().toLowerCase()] || name;
 }
 
+
+// ---- 365 scoreboards for the two leagues whose tables are 365's ----
+// Same competitions as the standings route, same caching rule: one fetch per
+// competition per two minutes, never one per app open. The provider's own
+// status fields are passed through, never invented.
+const CAIRO_DATE = new Intl.DateTimeFormat('en-CA', {
+  timeZone: 'Africa/Cairo', year: 'numeric', month: '2-digit', day: '2-digit',
+});
+
+function scoreboard365(self, comp) {
+  return cached(`sb365:${comp}`, 2 * 60 * 1000, async () => {
+    const q = `appTypeId=5&langId=27&timezoneName=Africa%2FCairo&competitions=${comp}&showOdds=false`;
+    const [fix, res] = await Promise.all([
+      fetch(`https://webws.365scores.com/web/games/fixtures/?${q}`, { headers: { 'User-Agent': 'ms10-live-server/1.6' } })
+        .then((r) => (r.ok ? r.json() : { games: [] })).catch(() => ({ games: [] })),
+      fetch(`https://webws.365scores.com/web/games/results/?${q}`, { headers: { 'User-Agent': 'ms10-live-server/1.6' } })
+        .then((r) => (r.ok ? r.json() : { games: [] })).catch(() => ({ games: [] })),
+    ]);
+    const seen = new Set();
+    const out = [];
+    for (const g of [...(fix.games || []), ...(res.games || [])]) {
+      if (!g || seen.has(g.id) || !g.startTime) continue;
+      seen.add(g.id);
+      const side = (c) => {
+        const sc = Number(c && c.score);
+        return {
+          id: String((c && c.id) || ''),
+          name: name365Ar(c && c.name, c && c.id),
+          crest: c && c.id ? `${self}/api/crest365id?id=${c.id}` : '',
+          score: Number.isFinite(sc) && sc >= 0 ? String(Math.round(sc)) : '',
+        };
+      };
+      out.push({
+        id: String(g.id),
+        start: g.startTime,
+        date: CAIRO_DATE.format(new Date(g.startTime)),
+        state: g.statusGroup === 3 ? 'in' : g.statusGroup === 4 ? 'post' : 'pre',
+        status: g.statusText || '',
+        minute: g.gameTimeDisplay || '',
+        round: g.roundName || '',
+        home: side(g.homeCompetitor),
+        away: side(g.awayCompetitor),
+      });
+    }
+    out.sort((a, b) => new Date(a.start) - new Date(b.start));
+    return out;
+  });
+}
+
 async function standings365(SELF, comp) {
   if (!LEAGUE365[comp]) return null;
   return cached(`st365:${comp}`, 10 * 60 * 1000, async () => {
@@ -2161,6 +2210,19 @@ const server = http.createServer(async (req, res) => {
       try {
         const out = await s365.squadFor(home, away, { start });
         return sendJson(res, 200, out);
+      } catch (e) {
+        return sendJson(res, 502, { ok: false, error: String(e.message || e) });
+      }
+    }
+    if (p === '/api/scoreboard365') {
+      const comp = parseInt(u.searchParams.get('comp') || '', 10);
+      if (!LEAGUE365[comp]) return sendJson(res, 404, { error: 'unknown competition' });
+      const raw = u.searchParams.get('date') || '';
+      const want = raw.replace(/-/g, '');
+      try {
+        const games = await scoreboard365(SELF, comp);
+        const events = want ? games.filter((g) => g.date.replace(/-/g, '') === want) : games;
+        return sendJson(res, 200, { source: '365', leagueSlug: LEAGUE365[comp], competitionId: comp, events });
       } catch (e) {
         return sendJson(res, 502, { ok: false, error: String(e.message || e) });
       }
