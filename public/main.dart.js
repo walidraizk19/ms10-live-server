@@ -107020,10 +107020,11 @@ return B.d.m(r,"half time")||B.d.m(r,"halftime")||B.d.m(r,"half-time")},
 ams(a){var s,r,q,p
 if(this.r.r||this.alX(a))return"\u0645\u0646\u062a\u0635\u0641 \u0627\u0644\u0645\u0628\u0627\u0631\u0627\u0629"
 s=this.r
-r=s.f
-if(r!=null&&r>=0)return""+B.f.cW(r,60)+":"+B.d.dD(B.f.k(B.f.ao(r,60)),2,"0")
-q=B.d.cn(s.d)
-p=q.length!==0?q:B.d.cn(a.as)
+r=B.d.cn(s.d)
+if(B.d.m(r,"+"))return r
+q=s.f
+if(q!=null&&q>=0)return""+B.f.cW(q,60)+":"+B.d.dD(B.f.k(B.f.ao(q,60)),2,"0")
+p=r.length!==0?r:B.d.cn(a.as)
 if(p.length===0)return"\u0645\u0628\u0627\u0634\u0631"
 s=A.bN("^\\d+$",!0,!1)
 return s.b.test(p)?p+"'":p},
