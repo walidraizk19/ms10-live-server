@@ -555,6 +555,86 @@ async function playerPhotos(players) {
   }
   return out;
 }
+// ESPN and 365 write names differently ("Rodri" vs "Rodri Hernandez", accents,
+// apostrophes). A face is attached only on an exact normalized name, or on a
+// last name that is unique on both sides - never on a guess, because a wrong
+// face is worse than none.
+function pnorm(t) {
+  return String(t || '')
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z0-9\u0600-\u06FF ]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+function lastWord(t) {
+  const p = pnorm(t).split(' ').filter(Boolean);
+  return p.length > 1 ? p[p.length - 1] : '';
+}
+
+// The club's squad photos, from the same 365 lineups the match screen uses: the
+// most recent finished match gives 365 a fixture to resolve, and its lineup
+// carries the athlete ids the photo route is keyed on.
+async function clubSquadPhotos(name, slug, id, players) {
+  try {
+    const r = await fetch(
+      `https://site.api.espn.com/apis/site/v2/sports/soccer/${slug}/teams/${id}/schedule`,
+      { headers: { 'User-Agent': 'ms10-live-server/1.5' } }
+    );
+    if (!r.ok) return {};
+    const j = await r.json();
+    const evs = (j.events || [])
+      .map((e) => {
+        const c = (e.competitions || [])[0] || {};
+        const st = ((c.status || e.status || {}).type || {}).state || 'pre';
+        const comps = c.competitors || [];
+        const them = comps.find((x) => String((x.team || {}).id) !== String(id));
+        return { date: e.date, state: st, opp: them && ((them.team || {}).displayName || '') };
+      })
+      .filter((e) => e.state === 'post' && e.opp && e.date)
+      .sort((a, b) => String(b.date).localeCompare(String(a.date)));
+    const s365 = require('./s365.js');
+    for (const e of evs.slice(0, 3)) {
+      let out = null;
+      try {
+        out = await s365.squadFor(name, e.opp, { start: e.date });
+      } catch (_) {
+        continue;
+      }
+      if (!out || !out.ok || !out.players || !out.players.length) continue;
+      const byFull = new Map();
+      const lastCount = new Map();
+      const lastId = new Map();
+      for (const p of out.players) {
+        if (!p.athleteId) continue;
+        const f = pnorm(p.name);
+        if (f && !byFull.has(f)) byFull.set(f, p.athleteId);
+        const l = lastWord(p.name);
+        if (!l) continue;
+        lastCount.set(l, (lastCount.get(l) || 0) + 1);
+        if (!lastId.has(l)) lastId.set(l, p.athleteId);
+      }
+      const rosterLast = new Map();
+      for (const pl of players) {
+        const l = lastWord(pl.name);
+        if (l) rosterLast.set(l, (rosterLast.get(l) || 0) + 1);
+      }
+      const outMap = {};
+      for (const pl of players) {
+        const l = lastWord(pl.name);
+        let aid = byFull.get(pnorm(pl.name)) || '';
+        if (!aid && l && lastCount.get(l) === 1 && rosterLast.get(l) === 1) {
+          aid = lastId.get(l) || '';
+        }
+        if (aid) outMap[pl.id] = `${SELF}/api/photo365?id=${aid}`;
+      }
+      if (Object.keys(outMap).length) return outMap;
+    }
+  } catch (_) { /* no photos this time */ }
+  return {};
+}
+
 async function clubSquad(id, slugs, name, newsItems) {
   const base = 'https://site.web.api.espn.com/apis/site/v2/sports/soccer';
   let ath = [];
@@ -583,6 +663,20 @@ async function clubSquad(id, slugs, name, newsItems) {
       .map((p) => ({ id: p.id, name: p.name, jersey: p.jersey, age: p.age, nat: p.nat, photo: '' }));
     if (list.length) groups.push({ pos: en, title: ar, players: list });
   }
+  // Faces come from 365's own lineups, by athlete id. A player 365 has no photo
+  // for keeps an empty photo and the app draws its neutral monogram.
+  let photos = {};
+  try {
+    photos = await clubSquadPhotos(name, slugs[0] || 'esp.1', id, players);
+  } catch (_) { photos = {}; }
+  let photoCount = 0;
+  for (const g of groups) {
+    for (const pl of g.players) {
+      const ph = photos[pl.id] || '';
+      pl.photo = ph;
+      if (ph) photoCount++;
+    }
+  }
   let coach = null;
   try { coach = (await clubCoach(name)).coach; } catch (_) { coach = null; }
   if (coach) {
@@ -594,7 +688,7 @@ async function clubSquad(id, slugs, name, newsItems) {
     const bad = /الجديد|إقالة|اقالة|رحيل|يرحل|مرشح|بديل|خليفة|sacked|replace|successor|fired|sack/i;
     coach = hits.length >= 2 && !hits.some((n) => bad.test(n.title)) ? coach : null;
   }
-  return { groups, coach, photoCount: 0, total: players.length };
+  return { groups, coach, photoCount, total: players.length };
 }
 const NEWS_IMG = new Set();
 function guessLang(text) {
