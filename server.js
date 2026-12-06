@@ -1401,6 +1401,21 @@ const server = http.createServer(async (req, res) => {
       const data = await cached(`egy:squad:${nm}`, 6 * 60 * 60 * 1000, () => egySquad(nm));
       return sendJson(res, 200, data);
     }
+    if (p === '/api/egy/comps') {
+      // Just the competitions and their crests, for the البطولات tab. Built
+      // from the same cached payload the Egyptian page uses, so it costs one
+      // cache read once that page has been opened.
+      const data = await cached('egy:comps3', 45 * 60 * 1000, egyCompetitions);
+      const comps = (data.competitions || []).map((c) => ({
+        cid: c.cid,
+        title: c.title,
+        subtitle: c.subtitle,
+        tier: c.tier,
+        logo: c.logo,
+        count: c.count,
+      }));
+      return sendJson(res, 200, { comps, source: data.source });
+    }
     if (p === '/api/egy/teams') {
       // Egyptian clubs for the first-run picker. Cached for six hours: it is
       // built from the competitions cache and koraplus' own crests.
