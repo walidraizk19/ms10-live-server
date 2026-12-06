@@ -768,6 +768,100 @@ async function koraTeamMatches(kid) {
   out.sort((a, b) => (/^دوري/.test(b.name) ? 1 : 0) - (/^دوري/.test(a.name) ? 1 : 0) || Math.max(...b.events.map((e) => Date.parse(e.date))) - Math.max(...a.events.map((e) => Date.parse(e.date))));
   return { competitions: out };
 }
+// Kickoff instant for a day list row: the day comes from the query, the time
+// from the row, and the offset from Cairo's rules for that date.
+function dayIso(day, timeLine) {
+  const [y, mo, d] = String(day).split('-').map(Number);
+  let hh = 0, mm = 0;
+  const tm = /(\d{1,2}):(\d{2})\s*([صم])?/.exec(timeLine || '');
+  if (tm) { hh = +tm[1]; mm = +tm[2]; if (tm[3] === 'م' && hh < 12) hh += 12; if (tm[3] === 'ص' && hh === 12) hh = 0; }
+  const guess = Date.UTC(y, mo - 1, d, hh, mm);
+  const off = (() => {
+    const p = new Intl.DateTimeFormat('en-US', { timeZone: 'Africa/Cairo', timeZoneName: 'shortOffset' }).formatToParts(new Date(guess)).find((x) => x.type === 'timeZoneName');
+    const m = /GMT([+-]\d+)/.exec(p ? p.value : '');
+    return m ? +m[1] : 2;
+  })();
+  return new Date(guess - off * 3600 * 1000).toISOString();
+}
+
+// One day of koraplus's match list, split into the competitions it shows.
+// The list page is the only place koraplus exposes fixtures per competition:
+// a competition's own page is a landing page with a logo and no fixture list.
+async function koraDayCompetitions(day) {
+  const html = await koraGet(`https://koraplus.com/matches/allmatches?date=${day}`);
+  const parts = html.split('<span class="league-name">');
+  const out = [];
+  for (let i = 1; i < parts.length; i++) {
+    const name = parts[i].split('<')[0].trim();
+    const cm = [...parts[i - 1].matchAll(/\/championships\/(\d+)\//g)].pop();
+    const cid = cm ? cm[1] : '';
+    const arts = parts[i].match(/<article class="match"[\s\S]*?<\/article>/g) || [];
+    const events = [];
+    for (const a of arts) {
+      const names = [...a.matchAll(/class="team-name">([^<]+)</g)].map((x) => xmlDecode(x[1]).trim());
+      const ids = [...a.matchAll(/href="\/team\/(\d+)\//g)].map((x) => x[1]);
+      const logos = [...a.matchAll(/<img src="([^"]+)" title=/g)].map((x) => x[1]);
+      const sc = [...a.matchAll(/<span class="score">\s*([^<]*?)\s*<\/span>/g)].map((x) => x[1].trim());
+      // The day list carries no date of its own: the day is the query, and the
+      // article only gives the kickoff time.
+      const tl = (/class="time">([^<]+)</.exec(a) || [])[1];
+      const mid = (/\/matchdetails\/(\d+)\//.exec(a) || [])[1];
+      const iso = dayIso(day, tl);
+      if (names.length < 2 || !iso || !mid) continue;
+      const ended = /status-ended/.test(a);
+      const live = /data-is-live="1"/.test(a);
+      events.push({
+        id: 'kp' + mid, date: iso, state: ended ? 'post' : live ? 'in' : 'pre',
+        detail: ended ? 'انتهت' : (tl || '').trim(),
+        home: { id: 'kp' + (ids[0] || ''), name: names[0], logo: logos[0] || '', score: ended || live ? (sc[0] || '') : '' },
+        away: { id: 'kp' + (ids[1] || ''), name: names[1], logo: logos[1] || '', score: ended || live ? (sc[1] || '') : '' },
+      });
+    }
+    if (events.length) out.push({ cid, name, events });
+  }
+  return out;
+}
+
+// The Egyptian competitions koraplus actually carries. African club competitions
+// are deliberately left out: they are not Egyptian domestic competitions.
+const EGY_COMP = /دوري المحترفين|الدوري المصري|كأس مصر|كأس عاصمة مصر|دوري أورا|دوري القسم الثاني|السوبر المصري/;
+
+function ddmmyyyyDash(d) {
+  return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}-${String(d.getUTCDate()).padStart(2, '0')}`;
+}
+
+// Every Egyptian competition koraplus lists around today, each with its own logo
+// and the fixtures it shows. Bounded: a fixed 21-day window, a cap per
+// competition, one logo per competition, and the whole answer cached.
+async function egyCompetitions() {
+  const days = [];
+  const now = new Date();
+  for (let d = -7; d <= 13; d++) days.push(ddmmyyyyDash(new Date(now.getTime() + d * 86400000)));
+  const merged = new Map();
+  for (const day of days) {
+    let list = [];
+    try { list = await koraDayCompetitions(day); } catch (_) { continue; }
+    for (const c of list) {
+      if (!c.cid || !EGY_COMP.test(c.name) || KORA_SKIP_COMP.test(c.name)) continue;
+      if (!merged.has(c.cid)) merged.set(c.cid, { cid: c.cid, name: c.name, events: [] });
+      const box = merged.get(c.cid);
+      for (const e of c.events) if (!box.events.some((x) => x.id === e.id)) box.events.push(e);
+    }
+  }
+  const comps = [...merged.values()];
+  for (const c of comps) {
+    c.events.sort((a, b) => a.date.localeCompare(b.date));
+    c.events = c.events.slice(0, 40);
+    c.logo = await koraChampLogo(c.cid);
+    c.count = c.events.length;
+    c.next = c.events.find((e) => e.state === 'pre') || null;
+    c.last = [...c.events].reverse().find((e) => e.state === 'post') || null;
+    c.live = c.events.filter((e) => e.state === 'in').length;
+  }
+  comps.sort((a, b) => (b.live - a.live) || ((a.next ? 0 : 1) - (b.next ? 0 : 1)) || a.name.localeCompare(b.name, 'ar'));
+  return { competitions: comps, days: days.length, source: 'koraplus' };
+}
+
 function koraFindTeam(nameAr) {
   const n = arNorm(nameAr || '');
   if (!n) return null;
@@ -1177,6 +1271,12 @@ const server = http.createServer(async (req, res) => {
       const getNews = () => cached(`clubnews6:${q}:${id}:${keys.join(',')}:${ex.join(',')}`, 10 * 60 * 1000, () => clubNews(q, keys, id, slugs, ex));
       if (p === '/api/club/news') return sendJson(res, 200, { items: (await getNews()).items });
       const data = await cached(`squad3:${id}:${slugs.join(',')}:${ex.join(',')}`, 6 * 60 * 60 * 1000, async () => clubSquad(id, slugs, name, (await getNews()).verify));
+      return sendJson(res, 200, data);
+    }
+    if (p === '/api/egy/competitions') {
+      // Egyptian competitions from koraplus, with their own logos. Cached for
+      // half an hour: the underlying pages are one request per day in the window.
+      const data = await cached('egy:comps1', 30 * 60 * 1000, egyCompetitions);
       return sendJson(res, 200, data);
     }
     if (p === '/api/club/kora') {
