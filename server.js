@@ -852,7 +852,10 @@ async function egyCompetitions() {
   for (const c of comps) {
     c.events.sort((a, b) => a.date.localeCompare(b.date));
     c.events = c.events.slice(0, 40);
-    c.logo = await koraChampLogo(c.cid);
+    // Proxied through our own image route, never hotlinked by the apps.
+    const raw = await koraChampLogo(c.cid);
+    c.logo = raw ? `${SELF}/api/img?u=${encodeURIComponent(raw)}` : '';
+    c.logoSource = raw || '';
     c.count = c.events.length;
     c.next = c.events.find((e) => e.state === 'pre') || null;
     c.last = [...c.events].reverse().find((e) => e.state === 'post') || null;
@@ -1276,7 +1279,7 @@ const server = http.createServer(async (req, res) => {
     if (p === '/api/egy/competitions') {
       // Egyptian competitions from koraplus, with their own logos. Cached for
       // half an hour: the underlying pages are one request per day in the window.
-      const data = await cached('egy:comps1', 30 * 60 * 1000, egyCompetitions);
+      const data = await cached('egy:comps2', 30 * 60 * 1000, egyCompetitions);
       return sendJson(res, 200, data);
     }
     if (p === '/api/club/kora') {
