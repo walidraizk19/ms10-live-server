@@ -273,6 +273,21 @@ async function standings365(SELF, comp) {
     const block = (j.standings || [])[0] || {};
     const rows = block.rows || [];
     const num = (v) => (v == null ? '' : String(Math.round(v)));
+    // 365 flattens a zoned competition into one list and lets the rank run
+    // 1..15, 1..15 again. A rank that does not increase starts a new zone, so
+    // the zones come from 365 itself rather than from another provider.
+    const groups = [];
+    let cur = null;
+    let lastRank = 0;
+    for (const x of rows) {
+      const rank = Math.round(x.position || 0) || lastRank + 1;
+      if (!cur || rank <= lastRank) {
+        cur = [];
+        groups.push(cur);
+      }
+      cur.push(x);
+      lastRank = rank;
+    }
     const entries = rows.map((x, i) => {
       const c = x.competitor || {};
       return {
@@ -299,7 +314,16 @@ async function standings365(SELF, comp) {
       competitionId: comp,
       leagueSlug: LEAGUE365[comp],
       displayName: block.displayName || '',
-      content: { standings: { groups: [{ name: '', standings: { entries } }] } },
+      content: {
+        standings: {
+          groups: (groups.length > 1 ? groups : [rows]).map((g, gi) => ({
+            name: groups.length > 1 ? `Group ${String.fromCharCode(65 + gi)}` : '',
+            standings: {
+              entries: entries.filter((_, i) => g.includes(rows[i])),
+            },
+          })),
+        },
+      },
     };
   });
 }
