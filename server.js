@@ -727,10 +727,18 @@ function cairoToIso(dateLine, timeLine) {
 const { parseMatch: koraParseMatch } = require('./kora_match.js');
 const KORA_SKIP_COMP = /أبطال أفريقيا|أبطال إفريقيا|الكونفدرالية|الاتحاد الأفريقي|السوبر الأفريقي|جامبر/;
 async function koraChampLogo(cid) {
+  // koraplus' competition page carries the competition's own crest under
+  // sports/Competitions/. The old champion-hero__logo element is gone from
+  // their markup, which is why every competition came back with no logo and
+  // the app drew a letter circle. og/championships/<id>.jpg is the last resort.
   try {
     const h = await koraGet(`https://koraplus.com/championships/${cid}/x`);
-    const m = /class="champion-hero__logo"\s+src="([^"]+)"/.exec(h);
-    return m ? m[1] : null;
+    let m = /https:\/\/media\.koraplus\.com\/sports\/Competitions\/[^"'\s)]+/.exec(h);
+    if (m) return m[0];
+    m = /class="champion-hero__logo"\s+src="([^"]+)"/.exec(h);
+    if (m) return m[1];
+    m = /https:\/\/media\.koraplus\.com\/og\/championships\/[^"'\s)]+/.exec(h);
+    return m ? m[0] : null;
   } catch (_) { return null; }
 }
 async function koraTeamMatches(kid) {
@@ -952,7 +960,8 @@ async function egySquad(nameAr) {
 async function egyTeams() {
   const byId = new Map();
   try {
-    const comps = (await egyCompetitions()).competitions || [];
+    const comps =
+      (await cached('egy:comps4', 45 * 60 * 1000, egyCompetitions)).competitions || [];
     for (const c of comps) {
       for (const e of c.events || []) {
         for (const side of [e.home, e.away]) {
@@ -1405,7 +1414,7 @@ const server = http.createServer(async (req, res) => {
       // Just the competitions and their crests, for the البطولات tab. Built
       // from the same cached payload the Egyptian page uses, so it costs one
       // cache read once that page has been opened.
-      const data = await cached('egy:comps3', 45 * 60 * 1000, egyCompetitions);
+      const data = await cached('egy:comps4', 45 * 60 * 1000, egyCompetitions);
       const comps = (data.competitions || []).map((c) => ({
         cid: c.cid,
         title: c.title,
@@ -1425,7 +1434,7 @@ const server = http.createServer(async (req, res) => {
     if (p === '/api/egy/competitions') {
       // Egyptian competitions from koraplus, with their own logos. Cached for
       // half an hour: the underlying pages are one request per day in the window.
-      const data = await cached('egy:comps3', 45 * 60 * 1000, egyCompetitions);
+      const data = await cached('egy:comps4', 45 * 60 * 1000, egyCompetitions);
       return sendJson(res, 200, data);
     }
     if (p === '/api/club/kora') {
