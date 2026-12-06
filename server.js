@@ -503,11 +503,16 @@ async function clubSquad(id, slugs, name, newsItems) {
     pos: (a.position || {}).displayName || '', age: a.age || null, nat: a.citizenship || '',
     birthYear: a.dateOfBirth ? +String(a.dateOfBirth).slice(0, 4) : null,
   }));
-  const photos = players.length ? await playerPhotos(players) : {};
+  // Photos are deliberately off. The Wikipedia lookup below (playerPhotos) only
+  // accepts a page whose description says footballer and whose birth year
+  // matches, and it still attached an unrelated picture to a goalkeeper. Walid's
+  // rule is no wrong-player photos ever, so the squad carries no photo at all and
+  // the apps draw a letter circle. Real faces need the 365 photo route with
+  // strict name matching, which is separate work.
   const groups = [];
   for (const [en, ar] of Object.entries(POS_AR)) {
     const list = players.filter((p) => p.pos === en).sort((a, b) => (+a.jersey || 99) - (+b.jersey || 99))
-      .map((p) => ({ id: p.id, name: p.name, jersey: p.jersey, age: p.age, nat: p.nat, photo: photos[p.id] || null }));
+      .map((p) => ({ id: p.id, name: p.name, jersey: p.jersey, age: p.age, nat: p.nat, photo: '' }));
     if (list.length) groups.push({ pos: en, title: ar, players: list });
   }
   let coach = null;
@@ -521,7 +526,7 @@ async function clubSquad(id, slugs, name, newsItems) {
     const bad = /الجديد|إقالة|اقالة|رحيل|يرحل|مرشح|بديل|خليفة|sacked|replace|successor|fired|sack/i;
     coach = hits.length >= 2 && !hits.some((n) => bad.test(n.title)) ? coach : null;
   }
-  return { groups, coach, photoCount: Object.keys(photos).length, total: players.length };
+  return { groups, coach, photoCount: 0, total: players.length };
 }
 const NEWS_IMG = new Set();
 function guessLang(text) {
@@ -1171,7 +1176,7 @@ const server = http.createServer(async (req, res) => {
       if (!/^\d+$/.test(id) || !slugs.length || q.length < 2 || !keys.length) return sendJson(res, 400, { error: 'bad club' });
       const getNews = () => cached(`clubnews6:${q}:${id}:${keys.join(',')}:${ex.join(',')}`, 10 * 60 * 1000, () => clubNews(q, keys, id, slugs, ex));
       if (p === '/api/club/news') return sendJson(res, 200, { items: (await getNews()).items });
-      const data = await cached(`squad2:${id}:${slugs.join(',')}:${ex.join(',')}`, 6 * 60 * 60 * 1000, async () => clubSquad(id, slugs, name, (await getNews()).verify));
+      const data = await cached(`squad3:${id}:${slugs.join(',')}:${ex.join(',')}`, 6 * 60 * 60 * 1000, async () => clubSquad(id, slugs, name, (await getNews()).verify));
       return sendJson(res, 200, data);
     }
     if (p === '/api/club/kora') {
