@@ -253,6 +253,57 @@ async function cached(key, ttlMs, fn) {
   return data;
 }
 
+
+// ---------- 365 league tables ----------
+// Two leagues only: Brasileirao Serie A (113) and the Argentine Primera (72).
+// 365 answers in Arabic with langId=27, so the club names come from 365 itself
+// and the app's own name map is only the fallback. Cached ten minutes: the free
+// tier and 365's request budget are shared, and a table does not change between
+// app opens.
+const LEAGUE365 = { 113: 'bra.1', 72: 'arg.1' };
+
+async function standings365(SELF, comp) {
+  if (!LEAGUE365[comp]) return null;
+  return cached(`st365:${comp}`, 10 * 60 * 1000, async () => {
+    const url = 'https://webws.365scores.com/web/standings/?appTypeId=5&langId=27'
+      + '&timezoneName=Africa%2FCairo&competitions=' + comp;
+    const r = await fetch(url, { headers: { 'User-Agent': 'ms10-live-server/1.6' } });
+    if (!r.ok) throw new Error(`365 standings HTTP ${r.status}`);
+    const j = await r.json();
+    const block = (j.standings || [])[0] || {};
+    const rows = block.rows || [];
+    const num = (v) => (v == null ? '' : String(Math.round(v)));
+    const entries = rows.map((x, i) => {
+      const c = x.competitor || {};
+      return {
+        team: {
+          id: String(c.id || ''),
+          displayName: String(c.name || ''),
+          logos: c.id ? [{ href: `${SELF}/api/crest365id?id=${c.id}` }] : [],
+        },
+        stats: [
+          { name: 'rank', displayValue: num(x.position || i + 1) },
+          { name: 'gamesPlayed', displayValue: num(x.gamePlayed) },
+          { name: 'wins', displayValue: num(x.gamesWon) },
+          { name: 'ties', displayValue: num(x.gamesEven) },
+          { name: 'losses', displayValue: num(x.gamesLost) },
+          { name: 'pointsFor', displayValue: num(x.for) },
+          { name: 'pointsAgainst', displayValue: num(x.against) },
+          { name: 'pointDifferential', displayValue: num(x.ratio) },
+          { name: 'points', displayValue: num(x.points) },
+        ],
+      };
+    });
+    return {
+      source: '365',
+      competitionId: comp,
+      leagueSlug: LEAGUE365[comp],
+      displayName: block.displayName || '',
+      content: { standings: { groups: [{ name: '', standings: { entries } }] } },
+    };
+  });
+}
+
 // ---------- TheSportsDB (free key) for Egyptian football ----------
 const TSDB = 'https://www.thesportsdb.com/api/v1/json/123';
 // Egyptian Premier League + Egypt League Cup
@@ -2052,6 +2103,15 @@ const server = http.createServer(async (req, res) => {
       try {
         const out = await s365.squadFor(home, away, { start });
         return sendJson(res, 200, out);
+      } catch (e) {
+        return sendJson(res, 502, { ok: false, error: String(e.message || e) });
+      }
+    }
+    if (p === '/api/standings365') {
+      const comp = parseInt(u.searchParams.get('comp') || '', 10);
+      try {
+        const out = await standings365(SELF, comp);
+        return out ? sendJson(res, 200, out) : sendJson(res, 404, { error: 'unknown competition' });
       } catch (e) {
         return sendJson(res, 502, { ok: false, error: String(e.message || e) });
       }
