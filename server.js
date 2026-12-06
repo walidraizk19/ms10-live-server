@@ -1555,7 +1555,10 @@ const server = http.createServer(async (req, res) => {
       if (!/^\d+$/.test(id) || !slugs.length || q.length < 2 || !keys.length) return sendJson(res, 400, { error: 'bad club' });
       const getNews = () => cached(`clubnews6:${q}:${id}:${keys.join(',')}:${ex.join(',')}`, 10 * 60 * 1000, () => clubNews(q, keys, id, slugs, ex));
       if (p === '/api/club/news') return sendJson(res, 200, { items: (await getNews()).items });
-      const data = await cached(`squad3:${id}:${slugs.join(',')}:${ex.join(',')}`, 6 * 60 * 60 * 1000, async () => clubSquad(id, slugs, name, (await getNews()).verify));
+      // The name is part of the answer (photos and the coach lookup key on it),
+      // so it has to be part of the key: a request without a name must not
+      // cache a photo-less squad over the one the app asks for.
+      const data = await cached(`squad4:${id}:${slugs.join(',')}:${ex.join(',')}:${name.toLowerCase()}:${q.toLowerCase()}`, 6 * 60 * 60 * 1000, async () => clubSquad(id, slugs, name, (await getNews()).verify));
       return sendJson(res, 200, data);
     }
     if (p === '/api/egy/squad') {
