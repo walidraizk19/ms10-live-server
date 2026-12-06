@@ -1431,6 +1431,25 @@ const server = http.createServer(async (req, res) => {
       const data = await cached('egy:teams1', 6 * 60 * 60 * 1000, egyTeams);
       return sendJson(res, 200, data);
     }
+    if (p === '/api/egy/match') {
+      // One Egyptian fixture from koraplus' own match page: score, status,
+      // events, both lineups with the players' photos, venue and head to head.
+      // Cached three minutes, the same cadence as the Egyptian live feed, so a
+      // running match stays current without hammering koraplus.
+      const kmid = (u.searchParams.get('id') || '').replace(/[^0-9]/g, '').slice(0, 14);
+      if (!kmid) return sendJson(res, 400, { ok: false, error: 'bad id' });
+      try {
+        const m = await cached(`egymatch1:${kmid}`, 3 * 60 * 1000, async () => {
+          const html = await koraGet(`https://koraplus.com/MatchDetails/${kmid}/m`);
+          const parsed = koraParseMatch(html);
+          if (!parsed.home.id || !parsed.away.id) throw new Error('match page not recognised');
+          return parsed;
+        });
+        return sendJson(res, 200, { ok: true, id: kmid, ...m });
+      } catch (e) {
+        return sendJson(res, 200, { ok: false, id: kmid, error: String(e.message || e) });
+      }
+    }
     if (p === '/api/egy/competitions') {
       // Egyptian competitions from koraplus, with their own logos. Cached for
       // half an hour: the underlying pages are one request per day in the window.
