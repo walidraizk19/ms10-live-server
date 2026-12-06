@@ -19,6 +19,54 @@ const APK_URL =
   process.env.APK_URL ||
   'https://github.com/walidraizk19/ms10-live/releases/latest/download/ms10-live.apk';
 
+// ---------- club crests from 365 ----------
+// The app takes a team's crest from whatever URL the JSON carries, so the
+// scoreboard and summary we proxy point crests at our own route. That route
+// answers with 365's crest for the club, and only falls back to the ESPN crest
+// (then to nothing, which the app draws as a monogram) when 365 has none.
+const SELF = process.env.PUBLIC_BASE || 'https://ms10-live-server.onrender.com';
+const ESPN_TEAMLOGO = 'https://a.espncdn.com/i/teamlogos/';
+
+function crestUrl(name, dateHint, espnUrl) {
+  let out = `${SELF}/api/crest365?team=${encodeURIComponent(name || '')}`;
+  if (dateHint) out += `&date=${encodeURIComponent(dateHint)}`;
+  if (espnUrl) out += `&u=${encodeURIComponent(espnUrl)}`;
+  return out;
+}
+
+/** Point every ESPN team crest in a payload at our 365-backed route. */
+function rewriteCrests(node, team, date, depth) {
+  if (node == null || depth > 10) return node;
+  if (typeof node === 'string') {
+    if (node.startsWith(ESPN_TEAMLOGO)) return crestUrl(team, date, node);
+    return node;
+  }
+  if (Array.isArray(node)) {
+    for (let i = 0; i < node.length; i++) node[i] = rewriteCrests(node[i], team, date, depth + 1);
+    return node;
+  }
+  if (typeof node !== 'object') return node;
+  let name = team;
+  let when = date;
+  if (typeof node.displayName === 'string' && node.displayName) name = node.displayName;
+  else if (!name && typeof node.name === 'string' && node.name) name = node.name;
+  if (typeof node.date === 'string' && /^\d{4}-\d{2}-\d{2}/.test(node.date)) when = node.date;
+  for (const k of Object.keys(node)) {
+    node[k] = rewriteCrests(node[k], name, when, depth + 1);
+  }
+  return node;
+}
+
+function rewriteCrestsInJson(text) {
+  if (!text || text.indexOf('/teamlogos/') < 0) return text;
+  try {
+    const j = JSON.parse(text);
+    return JSON.stringify(rewriteCrests(j, '', '', 0));
+  } catch (_) {
+    return text;
+  }
+}
+
 // ---------- which match is the app showing? ----------
 // The app asks for a match's ESPN summary and, separately, for 365 squad
 // photos with only the two club names. Remembering the summary's kickoff lets
@@ -1378,7 +1426,8 @@ const server = http.createServer(async (req, res) => {
           headers: { 'User-Agent': 'ms10-live-server/1.2' },
         });
         if (!r.ok) throw new Error(`espn HTTP ${r.status}`);
-        return r.text();
+        // Crests come from 365, not ESPN's CDN.
+        return rewriteCrestsInJson(await r.text());
       });
       if (kind === 'summary') {
         rememberSummaryFixture(text, u.searchParams.get('event') || '');
@@ -1426,6 +1475,42 @@ const server = http.createServer(async (req, res) => {
       } catch (e) {
         return sendJson(res, 502, { ok: false, error: String(e.message || e) });
       }
+    }
+    if (p === '/api/crest365') {
+      // A club crest: 365's own image when it has one, else the ESPN crest we
+      // were given, else nothing (the app then draws a monogram). Never a
+      // different club's badge.
+      const team = (u.searchParams.get('team') || '').slice(0, 80);
+      const dateHint = (u.searchParams.get('date') || '').slice(0, 30);
+      const fallback = u.searchParams.get('u') || '';
+      let out = null;
+      try {
+        const s365 = require('./s365.js');
+        out = await s365.crestForTeam(team, dateHint);
+      } catch (_) {}
+      if (!out && fallback) {
+        try {
+          const fu = new URL(fallback);
+          if (fu.protocol === 'https:' && fu.host === 'a.espncdn.com') {
+            const raw = await cached(`crestfb:${fallback}`, 24 * 60 * 60 * 1000, async () => {
+              const r = await fetch(fallback, { headers: { 'User-Agent': 'ms10-live-server/1.4' } });
+              if (!r.ok) throw new Error(`crest HTTP ${r.status}`);
+              const buf = Buffer.from(await r.arrayBuffer());
+              if (buf.length > 2 * 1024 * 1024) throw new Error('too big');
+              return JSON.stringify({ ct: r.headers.get('content-type') || 'image/png', b64: buf.toString('base64') });
+            });
+            const { ct, b64 } = JSON.parse(raw);
+            out = { type: ct, buf: Buffer.from(b64, 'base64') };
+          }
+        } catch (_) {}
+      }
+      if (!out) return sendJson(res, 404, { error: 'no crest' });
+      res.writeHead(200, {
+        'Content-Type': out.type,
+        'Cache-Control': 'private, max-age=86400',
+        'Access-Control-Allow-Origin': '*',
+      });
+      return res.end(out.buf);
     }
     if (p === '/api/photo365') {
       const s365 = require('./s365.js');

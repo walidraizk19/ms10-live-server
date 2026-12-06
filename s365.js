@@ -11,6 +11,8 @@
 //      months later, with their lineups and athlete ids. This is the path for
 //      every match that has left the current feed.
 const IMG = 'https://imagecache.365scores.com/image/upload/f_png,w_300/v1/Athletes/';
+// Club crests live under a different path on the same image host.
+const IMG_COMP = 'https://imagecache.365scores.com/image/upload/f_png,w_100/v1/Competitors/';
 const API = 'https://webws.365scores.com/web';
 const UA = 'Mozilla/5.0 (compatible; MS10Live/1.0)';
 const recent = require('./recent_fixtures.js');
@@ -18,9 +20,10 @@ const recent = require('./recent_fixtures.js');
 const _cache = new Map(); // key -> {at, ttl, value}
 // Bounded: photo bytes, day lists and fixture ids only. Nothing grows forever.
 const MAX_PHOTOS = 300;
+const MAX_CRESTS = 400;
 const MAX_DAYS = 24;
 const MAX_FIXTURES = 400;
-const CAP = MAX_PHOTOS + MAX_DAYS + MAX_FIXTURES;
+const CAP = MAX_PHOTOS + MAX_CRESTS + MAX_DAYS + MAX_FIXTURES;
 
 function cGet(key) {
   const hit = _cache.get(key);
@@ -36,8 +39,10 @@ function cap() {
   }
   if (_cache.size <= CAP) return;
   // Oldest photos go first; they are the biggest entries.
-  const photos = [..._cache.entries()].filter(([k]) => k.startsWith('photo:')).sort((a, b) => a[1].at - b[1].at);
-  for (let i = 0; i < photos.length && _cache.size > CAP; i++) _cache.delete(photos[i][0]);
+  for (const prefix of ['photo:', 'crest:']) {
+    const imgs = [..._cache.entries()].filter(([k]) => k.startsWith(prefix)).sort((a, b) => a[1].at - b[1].at);
+    for (let i = 0; i < imgs.length && _cache.size > CAP; i++) _cache.delete(imgs[i][0]);
+  }
 }
 
 function cSet(key, value, ttl) {
@@ -347,4 +352,73 @@ async function photo(athleteId) {
   return value;
 }
 
-module.exports = { squadFor, photo, findGame, resolveGame, resolveByDate, rememberFixture, sameTeam };
+/** A 365 club crest, or null when 365 has none for that competitor id. */
+async function crest(competitorId) {
+  const id = String(competitorId || '').replace(/\D/g, '');
+  if (!id || id === '0') return null;
+  const key = 'crest:' + id;
+  const hit = _cache.get(key);
+  if (hit && Date.now() - hit.at < 24 * 3600 * 1000) return hit.value;
+  const r = await fetch(IMG_COMP + id, { headers: { 'User-Agent': UA } });
+  if (!r.ok) return null;
+  const buf = Buffer.from(await r.arrayBuffer());
+  // 365 answers a missing id with an empty 404 body, not an image.
+  if (buf.length < 500) return null;
+  const value = { type: r.headers.get('content-type') || 'image/png', buf };
+  return cSet(key, value, 24 * 3600 * 1000);
+}
+
+/** Names that are a different club, not the first team: youth, reserves, women. */
+function isVariant(name) {
+  const n = String(name || '');
+  return /\b(u-?\d{2}|u\d{2}|u\d{1}|b|ii|iii|reserves?|academy|youth|women|womens|ladies|femenino|feminino)\b/i.test(n) ||
+    /\(w\)|\bw$|\bfem\b/i.test(n);
+}
+
+/** 365 competitor id for a club name, from the day's fixtures first, then search. */
+async function competitorForName(name, day) {
+  const want = norm(name);
+  if (!want) return 0;
+  const key = 'crestname:' + want + '|' + (day ? ddmmyyyy(day) : '');
+  const hit = cGet(key);
+  if (hit !== undefined) return hit;
+
+  const list = (await searchCompetitors(name)).filter((c) => !isVariant(c.name) || isVariant(name));
+  if (!list.length) return cSet(key, 0, 30 * 60 * 1000);
+
+  // Closest first-team name first: exact, then same club, then whatever 365
+  // offered. A wrong club's crest is worse than no crest.
+  const exact = list.filter((c) => norm(c.name) === want);
+  const close = list.filter((c) => norm(c.name) !== want && sameTeam(c.name, name));
+  const rest = list.filter((c) => norm(c.name) !== want && !sameTeam(c.name, name));
+  const ranked = [...exact, ...close, ...rest];
+
+  // A club playing that day is the strongest evidence, and it is what keeps
+  // ESPN's "Athletic Club" on Athletic Bilbao (365 id 144) rather than on
+  // some other club that happens to be called Athletic Club.
+  if (day instanceof Date && !isNaN(day.getTime())) {
+    const games = await dayGames(day);
+    const playing = new Set();
+    for (const g of games) { playing.add(g.h); playing.add(g.a); }
+    for (const g of games) {
+      if (norm(g.hn) === want) return cSet(key, g.h, 12 * 60 * 60 * 1000);
+      if (norm(g.an) === want) return cSet(key, g.a, 12 * 60 * 60 * 1000);
+    }
+    for (const c of ranked) {
+      if (playing.has(c.id)) return cSet(key, c.id, 12 * 60 * 60 * 1000);
+    }
+  }
+
+  const best = ranked[0];
+  return cSet(key, best ? best.id : 0, best ? 12 * 60 * 60 * 1000 : 30 * 60 * 1000);
+}
+
+/** Crest for a club by name (and, when known, the match date), or null. */
+async function crestForTeam(name, dateHint) {
+  const day = parseHint(dateHint);
+  const id = await competitorForName(name, day);
+  if (!id) return null;
+  return crest(id);
+}
+
+module.exports = { squadFor, photo, crest, crestForTeam, competitorForName, findGame, resolveGame, resolveByDate, rememberFixture, sameTeam };
