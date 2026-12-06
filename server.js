@@ -136,6 +136,32 @@ async function bestLeagueFor(id, current) {
 
 const ESPN_TEAMLOGO = 'https://a.espncdn.com/i/teamlogos/';
 
+// 365 names clubs its own way: "SSC Napoli", "Galatasaray SK", "Los Angeles
+// FC". Asking with ESPN's spelling alone loses crests that 365 actually has.
+// Every variant keeps the whole club name - a shortened name could match a
+// different club, and a wrong badge is worse than no badge.
+const CREST_NOISE = /\b(fc|cf|sc|sk|ssc|ac|afc|cd|ca|sv|tsg|as|us|ss|srl|club|de|futebol|calcio|futbol)\b/gi;
+function crestVariants(team) {
+  const out = [];
+  const add = (x) => {
+    const v = String(x || '').replace(/\s+/g, ' ').trim();
+    if (v.length >= 3 && !out.includes(v)) out.push(v);
+  };
+  add(team);
+  const noParen = String(team || '').replace(/\([^)]*\)/g, ' ');
+  add(noParen);
+  add(String(noParen).replace(/-/g, ' '));
+  const plain = String(noParen).normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+  add(plain);
+  add(plain.replace(/-/g, ' '));
+  const bare = noParen.replace(CREST_NOISE, ' ').replace(/\s+/g, ' ').trim();
+  add(bare);
+  add(bare.replace(/-/g, ' '));
+  for (const p of ['FC', 'CF', 'SSC', 'SK', 'SC', 'AC', 'CD']) add(p + ' ' + bare);
+  for (const p of ['FC', 'CF', 'SK', 'SC']) add(bare + ' ' + p);
+  return out;
+}
+
 function crestUrl(name, dateHint) {
   let out = `${SELF}/api/crest365?team=${encodeURIComponent(name || '')}`;
   if (dateHint) out += `&date=${encodeURIComponent(dateHint)}`;
@@ -603,10 +629,16 @@ async function clubSquadPhotos(name, slug, id, players) {
         continue;
       }
       if (!out || !out.ok || !out.players || !out.players.length) continue;
+      // Only the club's own half of that lineup. Both squads are in the list,
+      // and a name shared with an opponent would otherwise put his face on our
+      // player.
+      const clubSide = s365.sameTeam(out.home, name) ? 'home' : 'away';
+      const side = out.players.filter((p) => p.side === clubSide);
+      if (!side.length) continue;
       const byFull = new Map();
       const lastCount = new Map();
       const lastId = new Map();
-      for (const p of out.players) {
+      for (const p of side) {
         if (!p.athleteId) continue;
         const f = pnorm(p.name);
         if (f && !byFull.has(f)) byFull.set(f, p.athleteId);
@@ -2042,10 +2074,15 @@ const server = http.createServer(async (req, res) => {
       const team = (u.searchParams.get('team') || '').slice(0, 80);
       const dateHint = (u.searchParams.get('date') || '').slice(0, 30);
       let out = null;
-      try {
-        const s365 = require('./s365.js');
-        out = await s365.crestForTeam(team, dateHint);
-      } catch (_) {}
+      const s365 = require('./s365.js');
+      for (const variant of crestVariants(team)) {
+        try {
+          out = await s365.crestForTeam(variant, dateHint);
+        } catch (_) {
+          out = null;
+        }
+        if (out) break;
+      }
       if (!out) return sendJson(res, 404, { error: 'no crest' });
       res.writeHead(200, {
         'Content-Type': out.type,
