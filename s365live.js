@@ -55,6 +55,17 @@ async function competitorId(name) {
         return n.includes(want) || want.includes(n);
       });
     }
+    if (!best) {
+      // ESPN and 365 do not always agree on a club's name: ESPN says
+      // "Athletic Club", 365 says "Athletic Bilbao". Take the first football
+      // club that shares a word with what we were given.
+      const wantWords = want.split(' ').filter((w) => w.length > 2);
+      best = list.find((c) => {
+        if (c.sportId && Number(c.sportId) !== 1) return false;
+        const cw = norm(c.name).split(' ').filter((w) => w.length > 2);
+        return cw.some((t) => wantWords.some((u) => t === u || t.startsWith(u) || u.startsWith(t)));
+      });
+    }
     return cacheSet(key, best ? best.id : 0, 12 * 60 * 60 * 1000);
   } catch (_) {
     return cacheSet(key, 0, 5 * 60 * 1000);
@@ -124,6 +135,19 @@ async function resolve(home, away, startUtc) {
       });
     } catch (_) {}
   }
+  if (!pairs.length && start) {
+    // 365's per-competitor list does not filter, and its current feed only
+    // carries fixtures around kickoff. When we know the date, ask the
+    // allscores feed for that day: it still lists finished matches.
+    try {
+      const s365 = require('./s365.js');
+      const id = await s365.resolveByDate(home, away, new Date(start));
+      if (id) {
+        s365.rememberFixture(home, away, id, 6 * 60 * 60 * 1000);
+        return cacheSet(key, id, 6 * 60 * 60 * 1000);
+      }
+    } catch (_) {}
+  }
   if (!pairs.length) return cacheSet(key, null, 30 * 60 * 1000);
 
   // Closest kickoff to the one we already know wins.
@@ -146,6 +170,8 @@ async function resolve(home, away, startUtc) {
   }
   // Cache for the match: short while it is live, long once it has ended.
   const live = /inprogress|live/i.test(String(best.statusGroup || ''));
+  // Share the resolved fixture with the squad lookup so both agree on it.
+  try { require('./s365.js').rememberFixture(home, away, best.id, live ? 60 * 1000 : 6 * 3600 * 1000); } catch (_) {}
   return cacheSet(key, best.id, live ? 60 * 1000 : 6 * 3600 * 1000);
 }
 

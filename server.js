@@ -19,6 +19,29 @@ const APK_URL =
   process.env.APK_URL ||
   'https://github.com/walidraizk19/ms10-live/releases/latest/download/ms10-live.apk';
 
+// ---------- which match is the app showing? ----------
+// The app asks for a match's ESPN summary and, separately, for 365 squad
+// photos with only the two club names. Remembering the summary's kickoff lets
+// the 365 lookup find the same match after it has left 365's live feed.
+const _summarySeen = new Set();
+function rememberSummaryFixture(text, event) {
+  const key = `${event}:${String(text).length}`;
+  if (_summarySeen.has(key)) return;
+  if (_summarySeen.size > 40) _summarySeen.clear();
+  _summarySeen.add(key);
+  try {
+    const j = JSON.parse(text);
+    const comp = ((j.header || {}).competitions || [])[0] || {};
+    const cs = comp.competitors || [];
+    const nameOf = (c) => (c && ((((c.team || {}).displayName) || ((c.team || {}).name) || ((c.team || {}).shortDisplayName)))) || '';
+    const home = cs.find((c) => c && c.homeAway === 'home');
+    const away = cs.find((c) => c && c.homeAway === 'away');
+    if (home && away && comp.date) {
+      require('./recent_fixtures.js').remember(nameOf(home), nameOf(away), comp.date, event || null);
+    }
+  } catch (_) {}
+}
+
 // ---------- tiny cache ----------
 const cache = new Map(); // key -> {t, ttl, data}
 async function cached(key, ttlMs, fn) {
@@ -1357,6 +1380,9 @@ const server = http.createServer(async (req, res) => {
         if (!r.ok) throw new Error(`espn HTTP ${r.status}`);
         return r.text();
       });
+      if (kind === 'summary') {
+        rememberSummaryFixture(text, u.searchParams.get('event') || '');
+      }
       res.writeHead(200, {
         'Content-Type': 'application/json; charset=utf-8',
         'Access-Control-Allow-Origin': '*',
@@ -1383,9 +1409,19 @@ const server = http.createServer(async (req, res) => {
     if (p === '/api/s365/squad') {
       const home = u.searchParams.get('home') || '';
       const away = u.searchParams.get('away') || '';
+      // The app sends the two club names only. Take a date when one is offered
+      // (query string, or the page URL that made the request) so older matches
+      // resolve to the game actually on screen.
+      let start = u.searchParams.get('start') || u.searchParams.get('date') || '';
+      if (!start) {
+        try {
+          const ref = new URL(req.headers.referer || '');
+          start = ref.searchParams.get('date') || ref.searchParams.get('start') || '';
+        } catch (_) {}
+      }
       const s365 = require('./s365.js');
       try {
-        const out = await s365.squadFor(home, away);
+        const out = await s365.squadFor(home, away, { start });
         return sendJson(res, 200, out);
       } catch (e) {
         return sendJson(res, 502, { ok: false, error: String(e.message || e) });
