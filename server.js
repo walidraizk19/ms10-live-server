@@ -262,6 +262,26 @@ async function cached(key, ttlMs, fn) {
 // app opens.
 const LEAGUE365 = { 113: 'bra.1', 72: 'arg.1' };
 
+// 365 answers comp 72 partly in Latin. These are the Arabic names our own
+// table already shows, keyed on 365's spelling, so the response is Arabic
+// whatever client reads it.
+const NAME365_AR = {
+  'gimnasia mendoza': 'خيمناسيا (ميندوزا)',
+  'union santa fe': 'أويون (سانتا في)',
+  'riestra': 'ديبورتيفو ريسترا',
+  'gimnasia la plata': 'خيمناسيا دي لا بلاتا',
+  'barracas central': 'باراكاس سنترال',
+  'sarmiento junin': 'سارميينتو (خونين)',
+  'aldosivi': 'ألدوسيفي',
+  'estudiantes rio cuarto': 'إستوديانتس دي لا بلتا',
+};
+
+function name365Ar(raw) {
+  const name = String(raw || '');
+  const key = name.trim().toLowerCase();
+  return NAME365_AR[key] || name;
+}
+
 async function standings365(SELF, comp) {
   if (!LEAGUE365[comp]) return null;
   return cached(`st365:${comp}`, 10 * 60 * 1000, async () => {
@@ -293,7 +313,7 @@ async function standings365(SELF, comp) {
       return {
         team: {
           id: String(c.id || ''),
-          displayName: String(c.name || ''),
+          displayName: name365Ar(c.name),
           logos: c.id ? [{ href: `${SELF}/api/crest365id?id=${c.id}` }] : [],
         },
         stats: [
@@ -317,7 +337,7 @@ async function standings365(SELF, comp) {
       content: {
         standings: {
           groups: (groups.length > 1 ? groups : [rows]).map((g, gi) => ({
-            name: groups.length > 1 ? `Group ${String.fromCharCode(65 + gi)}` : '',
+            name: groups.length > 1 ? `المجموعة ${String.fromCharCode(65 + gi)}` : '',
             standings: {
               entries: entries.filter((_, i) => g.includes(rows[i])),
             },
