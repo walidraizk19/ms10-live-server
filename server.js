@@ -1319,6 +1319,7 @@ const server = http.createServer(async (req, res) => {
         'thumb.wikimedia.org',
         'www.bing.com',
         'media.koraplus.com',
+        'imagecache.365scores.com',
         'espnmedia-cdn.akamaized.net',
       ];
       if (targetUrl.protocol !== 'https:' || !(okHosts.includes(targetUrl.host) || NEWS_IMG.has(targetUrl.toString()))) {
