@@ -2209,6 +2209,7 @@ const server = http.createServer(async (req, res) => {
             dom.push({
               slug: `egy.c${c.cid}`,
               name: c.name || '',
+              logo: c.logo || '',
               events: evs.map((e) => ({
                 id: e.id, date: e.date, state: e.state || 'pre',
                 detail: e.detail || '', home: e.home, away: e.away, venue: '',
