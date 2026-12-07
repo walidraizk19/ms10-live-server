@@ -198,6 +198,52 @@ async function bestLeagueFor(id, current) {
   return top || all[0];
 }
 
+// ESPN's own name for a team id. The one safe test that an id really is the
+// club the app asked for: an id from another provider (365's team ids look
+// exactly like ESPN's) can land on an ESPN team that is a different club.
+async function espnTeamName(id, slug) {
+  if (!/^\d+$/.test(String(id || ''))) return '';
+  try {
+    const r = await fetch(
+      `https://site.web.api.espn.com/apis/site/v2/sports/soccer/${slug || 'eng.1'}/teams/${id}`,
+      { headers: { 'User-Agent': 'ms10-live-server/1.5' } });
+    if (!r.ok) return '';
+    const j = await r.json().catch(() => null);
+    return ((j || {}).team || {}).displayName || '';
+  } catch (_) { return ''; }
+}
+
+// The club the app named, in Latin: an exact Arabic alias or a Latin name we
+// can compare. No fuzzy step here on purpose.
+function latinNameFor(q) {
+  const s = String(q || '').trim();
+  if (!s) return '';
+  if (/[a-z]/i.test(s)) return s;
+  const hit = ALIAS_INDEX.find((a) => a.n === arNorm(s));
+  return hit ? hit.en : '';
+}
+
+// A club id from another provider, or a name the app carries, resolved to
+// ESPN's team only on an exact name match. An unmapped club is an honest gap:
+// nothing here opens the nearest club instead.
+async function espnIdByNameStrict(q) {
+  const latin = latinNameFor(q);
+  if (!latin) return '';
+  try {
+    const r = await fetch(
+      `https://site.web.api.espn.com/apis/common/v3/search?query=${encodeURIComponent(latin)}&limit=25&type=team`,
+      { headers: { 'User-Agent': 'ms10-live-server/1.5' } });
+    if (!r.ok) return '';
+    const j = await r.json().catch(() => null);
+    const want = latinKey(latin);
+    const exact = ((j || {}).items || []).filter((x) =>
+      x.sport === 'soccer' && x.type === 'team' && x.id &&
+      !/\.w\./.test(x.defaultLeagueSlug || x.league || '') &&
+      latinKey(x.displayName) === want);
+    return exact.length === 1 ? String(exact[0].id) : '';
+  } catch (_) { return ''; }
+}
+
 const ESPN_TEAMLOGO = 'https://a.espncdn.com/i/teamlogos/';
 
 // 365 names clubs its own way: "SSC Napoli", "Galatasaray SK", "Los Angeles
@@ -1952,8 +1998,20 @@ const server = http.createServer(async (req, res) => {
       }
     }
     if (p === '/api/club/leagues') {
-      const id = (u.searchParams.get('id') || '').trim();
+      let id = (u.searchParams.get('id') || '').trim();
       if (!/^\d+$/.test(id)) return sendJson(res, 400, { error: 'bad id' });
+      const nameL = (u.searchParams.get('name') || '').trim().slice(0, 60);
+      if (nameL && !EGY_CLUB_BY_ID.has(id)) {
+        const wantL = latinNameFor(nameL);
+        if (wantL) {
+          const gotL = await espnTeamName(id, 'eng.1');
+          if (latinKey(gotL) !== latinKey(wantL)) {
+            const mappedL = await espnIdByNameStrict(nameL);
+            if (!mappedL) return sendJson(res, 200, { leagues: [], slug: '', unavailable: true });
+            id = mappedL;
+          }
+        }
+      }
       const data = await cached(`clubleagues:${id}`, 24 * 60 * 60 * 1000, async () => {
         // An Egyptian club's own id is a koraplus id. ESPN has a team under the
         // same number that belongs to a different club - 3114 answers "English
@@ -2110,6 +2168,7 @@ const server = http.createServer(async (req, res) => {
       // One club across competitions: profile + this season's matches in
       // every requested competition where the club has matches.
       const idRaw = (u.searchParams.get('id') || '').trim();
+      const nameQ = (u.searchParams.get('name') || '').trim().slice(0, 60);
       let slugs = (u.searchParams.get('slugs') || '')
         .split(',').filter((x) => /^[a-z]{2,5}\.[0-9a-z_.]+$/.test(x) && x.length <= 30).slice(0, 45);
       // Resolve first, fetch second: an id we do not recognise is refused, and
@@ -2118,6 +2177,26 @@ const server = http.createServer(async (req, res) => {
       let espnId = /^\d+$/.test(idRaw) && !kora ? idRaw : '';
       if (!kora && espnId) kora = await koraForEspnId(espnId, slugs);
       if (!kora && !espnId) return sendJson(res, 400, { error: 'bad club' });
+      // The id can come from another provider's id space. It is trusted only
+      // when ESPN answers with the club the app named; otherwise it is
+      // translated by exact name, and refused when there is no exact match.
+      // Answering with the nearest club would be worse than an empty page.
+      if (!kora && espnId && nameQ) {
+        const want = latinNameFor(nameQ);
+        if (want) {
+          const got = await espnTeamName(espnId, slugs[0]);
+          if (latinKey(got) !== latinKey(want)) {
+            const mapped = await espnIdByNameStrict(nameQ);
+            if (!mapped) {
+              return sendJson(res, 200, {
+                team: null, nameAr: '', egypt: false, espnId: '',
+                competitions: [], unavailable: true,
+              });
+            }
+            espnId = mapped;
+          }
+        }
+      }
       if (kora) {
         espnId = espnId || (await espnIdForKora(kora[0]));
         if (!slugs.length && espnId) {
