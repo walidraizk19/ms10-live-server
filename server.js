@@ -1857,7 +1857,28 @@ const server = http.createServer(async (req, res) => {
       const id = (u.searchParams.get('id') || '').trim();
       if (!/^\d+$/.test(id)) return sendJson(res, 400, { error: 'bad id' });
       const data = await cached(`clubleagues:${id}`, 24 * 60 * 60 * 1000, async () => {
+        // An Egyptian club's own id is a koraplus id. ESPN has a team under the
+        // same number that belongs to a different club - 3114 answers "English
+        // FA Cup" - so the id is resolved to the club before ESPN is asked.
+        const kora = EGYPT_CLUBS.find((c) => c[0] === id);
+        if (kora) {
+          const latin = (kora[2] || []).find((x) => /[a-z]/i.test(x)) || kora[1];
+          let espnId = '';
+          try {
+            const r = await fetch(
+              `https://site.web.api.espn.com/apis/common/v3/search?query=${encodeURIComponent(latin)}&limit=25&type=team`,
+              { headers: { 'User-Agent': 'ms10-live-server/1.5' } });
+            const j = r.ok ? await r.json() : null;
+            const hit = ((j || {}).items || []).find(
+              (x) => x.sport === 'soccer' && x.type === 'team' && x.id);
+            espnId = hit ? String(hit.id) : '';
+          } catch (_) { espnId = ''; }
+          const all = espnId ? await espnTeamLeagues(espnId).catch(() => []) : [];
+          const leagues = ['egy.1', ...all.filter((x) => x !== 'egy.1')];
+          return JSON.stringify({ leagues, slug: 'egy.1', espnId });
+        }
         const all = await espnTeamLeagues(id);
+        if (!all.length) return JSON.stringify({ leagues: [], slug: '' });
         const best = all.find((x) => /^[a-z]{2,6}\.1$/.test(x)) || all[0] || '';
         return JSON.stringify({ leagues: all, slug: best });
       });
