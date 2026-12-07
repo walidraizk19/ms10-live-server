@@ -2105,7 +2105,7 @@ const server = http.createServer(async (req, res) => {
         // Twelve seasons: a pair can be years apart in the same competition
         // (Barcelona and Manchester City last met in it in 2016), so five
         // recent seasons would honestly answer "none" for a real rivalry.
-        const seasons = Array.from({ length: 13 }, (_, k) => nowY - k);
+        const seasons = Array.from({ length: 16 }, (_, k) => nowY - k);
         const games = [];
         for (const season of seasons) {
           let j = null;
