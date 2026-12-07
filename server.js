@@ -792,6 +792,10 @@ const POS_AR = { Goalkeeper: 'حراس المرمى', Defender: 'المدافع�
 // 365 names positions differently per competition ("Attacker" in the Egyptian
 // squads, "Forward" elsewhere). Nothing is dropped: an unknown name lands in
 // "Other" rather than vanishing from the squad.
+// 365's Arabic squad payload names positions in Arabic and carries the position
+// as an id: 1 keeper, 2 defence, 3 midfield, 4 attack.
+const POS_ID = { 1: 'Goalkeeper', 2: 'Defender', 3: 'Midfielder', 4: 'Forward' };
+
 const POS_BUCKET = {
   Goalkeeper: 'Goalkeeper', Defender: 'Defender', Midfielder: 'Midfielder', Forward: 'Forward',
   Attacker: 'Forward', Winger: 'Forward', Striker: 'Forward',
@@ -1373,15 +1377,24 @@ async function egySquad(nameAr) {
   const aliases = club[2];
   const hit = teams.find((t) => aliases.some((a) => t.name === a || (a.length > 4 && t.name.includes(a))));
   if (!hit) return { club: club[1], groups: [], total: 0, source: '365' };
-  const r = await fetch(`https://webws.365scores.com/web/squads/?appTypeId=5&langId=1&timezoneName=Africa%2FCairo&competitors=${hit.id}`, { headers: { 'User-Agent': 'ms10-live-server/1.4' } });
-  if (!r.ok) throw new Error(`365 squad HTTP ${r.status}`);
-  const j = await r.json();
-  const ath = ((j.squads || [])[0] || {}).athletes || [];
-  const players = ath.map((a) => ({
+  // The same squad is asked for twice: Arabic for the names, English for the
+  // positions of any player the Arabic side leaves without one. Both are the
+  // same route and the same cache entry.
+  const squad = (lang) => fetch(
+    `https://webws.365scores.com/web/squads/?appTypeId=5&langId=${lang}&timezoneName=Africa%2FCairo&competitors=${hit.id}`,
+    { headers: { 'User-Agent': 'ms10-live-server/1.4' } })
+    .then((r) => (r.ok ? r.json() : { squads: [] }))
+    .then((j) => ((j.squads || [])[0] || {}).athletes || [])
+    .catch(() => []);
+  const [ar, en] = await Promise.all([squad(27), squad(1)]);
+  const posById = new Map(en.map((a) => [String(a.id), (a.position || {}).name || '']));
+  const players = ar.map((a) => ({
     id: String(a.id),
     name: a.name || '',
-    jersey: a.jerseyNum == null ? '' : String(a.jerseyNum),
-    pos: (a.position || {}).name || '',
+    // 365 hands out -1 for a shirt it does not know; a bare dash on the page is
+    // worse than no number at all.
+    jersey: a.jerseyNum == null || +a.jerseyNum < 0 ? '' : String(a.jerseyNum),
+    pos: POS_ID[(a.position || {}).id] || POS_BUCKET[posById.get(String(a.id))] || '',
     age: a.age || null,
     photo: `${SELF}/api/photo365?id=${a.id}`,
   }));
