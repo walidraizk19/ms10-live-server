@@ -1901,11 +1901,45 @@ const server = http.createServer(async (req, res) => {
               name: c.nm,
               slug: lg,
               logo: `${SELF}/api/crest365?team=${encodeURIComponent(c.nm)}`,
+              comps: await compsFor(c.it.id, lg),
             }],
           });
         };
+        // One club is one entry, however many competitions it plays in: the
+        // search answers with the club, and every competition it is in travels
+        // with it so the club page can show them all inside.
+        const compsFor = async (id, first) => {
+          const all = await espnTeamLeagues(String(id));
+          const comps = [];
+          const add = (s) => {
+            if (!usableLeague(s)) return;
+            if (comps.some((x) => x.slug === s)) return;
+            comps.push({ slug: s });
+          };
+          add(first);
+          all.forEach(add);
+          return comps;
+        };
         const eg = egyptClub(q0);
-        if (eg) return eg;
+        if (eg) {
+          // The Egyptian league's own record answers the name, but ESPN holds
+          // the same club under a different id (Al Ahly is 10207 there) and
+          // that is where its continental fixtures live. Same club, so it is
+          // merged into the one entry rather than listed again.
+          const o = JSON.parse(eg);
+          const it = o.items[0];
+          try {
+            const en = aliasLookup(q0) || it.name;
+            const c = await espnBest(en);
+            if (c) {
+              it.espnId = String(c.it.id);
+              const comps = await compsFor(c.it.id, '');
+              it.comps = [{ slug: 'egy.1' }, ...comps];
+            }
+          } catch (_) { /* the club still opens on the league */ }
+          if (!it.comps || !it.comps.length) it.comps = [{ slug: 'egy.1' }];
+          return JSON.stringify(o);
+        }
         if (!/[\u0600-\u06FF]/.test(q0)) return await out(await espnBest(q0));
         // Arabic query: local alias list (+ fuzzy) first, then Arabic Wikipedia as a fallback
         const aliasEn = aliasLookup(q0);
@@ -1979,7 +2013,14 @@ const server = http.createServer(async (req, res) => {
         // ESPN's team schedule only carries played matches, so the fixtures
         // still to come are read from the league scoreboard for the current
         // and the next two months (one request per month, per competition).
+        // One season, not a career. ESPN answers a competition that is not
+        // being played now with its last edition - Al Ahly's Club World Cup
+        // matches come back from June 2025 - so a competition only counts when
+        // the season it answers with is the one running now. The boundary is
+        // July, which is the start of a European season and still inside every
+        // calendar-year league.
         const nowD = new Date();
+        const curSeason = nowD.getMonth() >= 6 ? nowD.getFullYear() : nowD.getFullYear() - 1;
         const months = [0, 1, 2].map((k) => {
           const d = new Date(nowD.getFullYear(), nowD.getMonth() + k, 1);
           return `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, '0')}`;
@@ -1991,6 +2032,8 @@ const server = http.createServer(async (req, res) => {
             const first = sl === slugs[0];
             const j = await get(`${base}/${sl}/teams/${id}/schedule`);
             const sched = j && Array.isArray(j.events) ? j.events : [];
+            const schedSeason = Number((j && j.season && j.season.year) || 0);
+            if (schedSeason && schedSeason < curSeason) continue;
             if (!sched.length && !first) continue;
             if (!profile && j && j.team) {
               profile = {
@@ -2005,6 +2048,8 @@ const server = http.createServer(async (req, res) => {
             const events = [];
             const seen = new Set();
             for (const e of sched) {
+              const evSeason = Number((e.season && e.season.year) || 0);
+              if (evSeason && evSeason < curSeason) continue;
               const ev = mkEvent(e);
               if (!ev || seen.has(ev.id)) continue;
               seen.add(ev.id);
