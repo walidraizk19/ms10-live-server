@@ -1324,7 +1324,14 @@ async function egyCompetitions() {
     c.events = c.events.slice(0, 40);
     // Proxied through our own image route, never hotlinked by the apps.
     const raw = await koraChampLogo(c.cid);
-    c.logo = raw ? `${SELF}/api/img?u=${encodeURIComponent(raw)}` : '';
+    // Two Egyptian competitions ship a square rendition in public/comp: the
+    // provider's own mark is a wide lockup (دوري أورا) or a tall trophy (كأس
+    // عاصمة مصر), which draws as a sliver in a crest slot. Cropping a tall
+    // mark cuts the trophy, so those are scaled whole into the square.
+    const SQUARE_COMP = { '215': '/comp/egy-c215.png', '214': '/comp/egy-c214.png' };
+    c.logo = SQUARE_COMP[c.cid]
+      ? `${SELF}${SQUARE_COMP[c.cid]}`
+      : (raw ? `${SELF}/api/img?u=${encodeURIComponent(raw)}` : '');
     c.logoSource = raw || '';
     c.count = c.events.length;
     c.next = c.events.find((e) => e.state === 'pre') || null;
