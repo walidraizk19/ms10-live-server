@@ -1997,6 +1997,155 @@ const server = http.createServer(async (req, res) => {
         return sendJson(res, 200, { competitions: [], error: String(e.message || e) });
       }
     }
+    // ---- ESPN club data: table, squad, previous meetings -------------------
+    // The Egyptian and CAF feeds answer these for their own clubs. A European
+    // or South American club has no such feed here, so these three routes read
+    // ESPN directly and hand the app the same shapes it already draws.
+    if (p === '/api/espn/standings') {
+      const slug = (u.searchParams.get('slug') || '').trim();
+      if (!usableLeague(slug)) return sendJson(res, 400, { error: 'bad slug' });
+      const data = await cached(`espnstand:${slug}`, 30 * 60 * 1000, async () => {
+        const r = await fetch(
+          `https://site.web.api.espn.com/apis/v2/sports/soccer/${slug}/standings`,
+          { headers: { 'User-Agent': 'ms10-live-server/1.5' } });
+        if (!r.ok) throw new Error(`standings HTTP ${r.status}`);
+        const j = await r.json().catch(() => null);
+        const groups = [];
+        const walk = (node) => {
+          for (const ch of (node && node.children) || []) {
+            const st = ch && ch.standings;
+            const entries = (st && st.entries) || [];
+            if (entries.length) {
+              groups.push({
+                name: ch.name || '',
+                rows: entries.map((e) => {
+                  const t = (e && e.team) || {};
+                  const stat = (k) => {
+                    const x = ((e && e.stats) || []).find((y) => y.name === k);
+                    return x ? String(x.displayValue ?? '') : '';
+                  };
+                  const logos = t.logos || [];
+                  return {
+                    id: String(t.id || ''),
+                    name: t.displayName || t.name || '',
+                    logo: (logos[0] && logos[0].href) ||
+                      `https://a.espncdn.com/i/teamlogos/soccer/500/${t.id}.png`,
+                    rank: stat('rank'),
+                    played: stat('gamesPlayed'),
+                    points: stat('points'),
+                  };
+                }),
+              });
+            } else if (ch) {
+              walk(ch);
+            }
+          }
+        };
+        walk(j);
+        return JSON.stringify({ slug, groups });
+      });
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Access-Control-Allow-Origin': '*' });
+      return res.end(data);
+    }
+    if (p === '/api/espn/squad') {
+      const slug = (u.searchParams.get('slug') || '').trim();
+      const id = (u.searchParams.get('id') || '').trim();
+      if (!usableLeague(slug) || !/^\d+$/.test(id)) {
+        return sendJson(res, 400, { error: 'bad slug or id' });
+      }
+      const data = await cached(`espnsquad:${slug}:${id}`, 6 * 60 * 60 * 1000, async () => {
+        const r = await fetch(
+          `https://site.web.api.espn.com/apis/site/v2/sports/soccer/${slug}/teams/${id}/roster`,
+          { headers: { 'User-Agent': 'ms10-live-server/1.5' } });
+        if (!r.ok) throw new Error(`roster HTTP ${r.status}`);
+        const j = await r.json().catch(() => null);
+        // One group per line of the pitch, the same order the Egyptian squad
+        // page draws. Names stay as ESPN spells them: they are Latin names and
+        // inventing Arabic ones would be inventing data.
+        const GROUPS = [
+          ['G', 'حراس المرمى'],
+          ['D', 'مدافعون'],
+          ['M', 'وسط'],
+          ['F', 'مهاجمون'],
+        ];
+        const players = ((j || {}).athletes || []).map((a) => {
+          const pos = (a.position || {}).abbreviation || '';
+          return {
+            name: a.displayName || a.fullName || '',
+            jersey: String(a.jersey || ''),
+            pos,
+            photo: a.headshot && a.headshot.href ? a.headshot.href : '',
+          };
+        });
+        const groups = GROUPS.map(([code, nameAr]) => ({
+          name: nameAr,
+          players: players
+            .filter((x) => x.pos === code)
+            .sort((a, b) => (Number(a.jersey) || 999) - (Number(b.jersey) || 999)),
+        })).filter((g) => g.players.length);
+        return JSON.stringify({ slug, id, groups });
+      });
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Access-Control-Allow-Origin': '*' });
+      return res.end(data);
+    }
+    if (p === '/api/espn/h2h') {
+      const slug = (u.searchParams.get('slug') || '').trim();
+      const a = (u.searchParams.get('a') || '').trim();
+      const b = (u.searchParams.get('b') || '').trim();
+      if (!usableLeague(slug) || !/^\d+$/.test(a) || !/^\d+$/.test(b) || a === b) {
+        return sendJson(res, 400, { error: 'bad slug or ids' });
+      }
+      const data = await cached(`espnh2h:${slug}:${a}:${b}`, 6 * 60 * 60 * 1000, async () => {
+        // One club's own schedules, season by season, filtered to the other
+        // club. Five seasons is enough to find five meetings for a real rivalry
+        // and cheap enough to stay inside one cached request per pair.
+        const nowY = new Date().getFullYear();
+        // Twelve seasons: a pair can be years apart in the same competition
+        // (Barcelona and Manchester City last met in it in 2016), so five
+        // recent seasons would honestly answer "none" for a real rivalry.
+        const seasons = Array.from({ length: 13 }, (_, k) => nowY - k);
+        const games = [];
+        for (const season of seasons) {
+          let j = null;
+          try {
+            const r = await fetch(
+              `https://site.web.api.espn.com/apis/site/v2/sports/soccer/${slug}/teams/${a}/schedule?season=${season}`,
+              { headers: { 'User-Agent': 'ms10-live-server/1.5' } });
+            j = r.ok ? await r.json().catch(() => null) : null;
+          } catch (_) { j = null; }
+          for (const e of ((j || {}).events || [])) {
+            const c = (e.competitions || [])[0];
+            if (!c) continue;
+            const sides = (c.competitors || []).map((x) => ({
+              id: String((x.team || {}).id || ''),
+              name: (x.team || {}).displayName || '',
+              logo: (x.team || {}).logo ||
+                ((((x.team || {}).logos || [])[0] || {}).href) ||
+                `https://a.espncdn.com/i/teamlogos/soccer/500/${(x.team || {}).id}.png`,
+              score: x.score && typeof x.score === 'object'
+                ? String(x.score.displayValue ?? '')
+                : String(x.score ?? ''),
+              home: x.homeAway === 'home',
+            }));
+            if (sides.length !== 2) continue;
+            if (!sides.some((x) => x.id === b)) continue;
+            const home = sides.find((x) => x.home), away = sides.find((x) => !x.home);
+            if (!home || !away) continue;
+            const st = ((c.status || e.status || {}).type) || {};
+            games.push({
+              id: String(e.id), date: e.date, state: st.state || '',
+              detail: st.shortDetail || '',
+              home, away,
+            });
+          }
+          if (games.length >= 5) break;
+        }
+        games.sort((x, y) => String(y.date).localeCompare(String(x.date)));
+        return JSON.stringify({ slug, a, b, games: games.slice(0, 5) });
+      });
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Access-Control-Allow-Origin': '*' });
+      return res.end(data);
+    }
     if (p === '/api/club/leagues') {
       let id = (u.searchParams.get('id') || '').trim();
       if (!/^\d+$/.test(id)) return sendJson(res, 400, { error: 'bad id' });
