@@ -2219,8 +2219,15 @@ const server = http.createServer(async (req, res) => {
                 events.push(ev);
               }
             }
+            // A competition the club is actually in is kept even when this
+            // month has no match in it. Dropping it here is what made every
+            // non-Egyptian club open with no competition: the name only came
+            // from CAF_AR, which covers CAF and Egyptian slugs, so every other
+            // competition was thrown away. The app names an unnamed slug from
+            // its own league table, and says so on the page when the source
+            // has no fixtures for it.
             const nm = CAF_AR[sl] || '';
-            if (events.length && nm) comps.push({ slug: sl, name: nm, events });
+            if (events.length || nm || first) comps.push({ slug: sl, name: nm, events });
           }
         });
         await Promise.all(workers);
