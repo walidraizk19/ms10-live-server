@@ -1593,6 +1593,10 @@ function serveStatic(req, res, pathname) {
     const headers = {
       'Content-Type': MIME[path.extname(fp)] || 'application/octet-stream',
       'Cache-Control': revalidate ? 'no-cache' : 'public, max-age=86400',
+      // The app is served from a different origin in a QA build, and the web
+      // renderer fetches images over XHR: without this a crest served from
+      // public/ draws as an empty chip even though the file is fine.
+      'Access-Control-Allow-Origin': '*',
     };
     if (etag) headers.ETag = etag;
     res.writeHead(200, headers);
