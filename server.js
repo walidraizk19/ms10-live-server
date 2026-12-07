@@ -157,6 +157,10 @@ const CREST_ALIAS = {
   'red bull new york': 'New York Red Bulls',
   'aj auxerre': 'Auxerre',
   'lille': 'Lille OSC',
+  'ittihad alexandria': 'Al Ittihad',
+  'al ittihad alexandria': 'Al Ittihad',
+  'etoile sahel': 'Etoile du Sahel',
+  'etoile du sahel': 'Etoile du Sahel',
 };
 function crestVariants(team) {
   const out = [];
@@ -1937,7 +1941,7 @@ const server = http.createServer(async (req, res) => {
               // 365 answers a crest for the name it uses in English, not the
               // Arabic one (team=الأهلي is a 404, team=Al Ahly is the crest),
               // so the logo is asked for with the name ESPN gives.
-              it.logo = `${SELF}/api/crest365?team=${encodeURIComponent(c.nm)}`;
+              it.logo = `${SELF}/api/crest365?team=${encodeURIComponent(en || c.nm)}`;
               const comps = await compsFor(c.it.id, '');
               it.comps = [{ slug: 'egy.1' }, ...comps];
             }
