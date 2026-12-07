@@ -1934,7 +1934,14 @@ const server = http.createServer(async (req, res) => {
           const it = o.items[0];
 
           try {
-            const en = aliasLookup(q0) || it.name;
+            // The club's own English spelling travels with the Egyptian
+            // record, so ESPN can be asked even when the query was typed in
+            // Latin ("ahly"): asking with the Arabic name finds nothing and
+            // left the row without an espnId, which starves the club page of
+            // every continental competition.
+            const latin = ((EGYPT_CLUBS.find((c) => c[0] === it.id) || [])[2] || [])
+              .find((x) => /[a-z]/i.test(x)) || '';
+            const en = aliasLookup(q0) || aliasLookup(latin) || latin || it.name;
             const c = await espnBest(en);
             if (c) {
               it.espnId = String(c.it.id);
