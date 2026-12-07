@@ -57,6 +57,70 @@ const EGYPT_CLUBS = [
   ['3307', 'مصر للتأمين', ['misr lel ta meen', 'masr insurance', 'مصر للتأمين']],
 ];
 
+// ---- one club, however the app names it ------------------------------------
+// The same Egyptian club can arrive as three different ids: the koraplus id a
+// search row carries (3114), the Egyptian feed's own id (kp3114), and ESPN's
+// (10207). They all resolve to one record before anything is fetched, so no
+// entry point can be handed a club record that is missing its own league.
+const EGY_CLUB_BY_ID = new Map(EGYPT_CLUBS.map((c) => [String(c[0]), c]));
+
+function koraByAnyId(raw) {
+  const id = String(raw || '').trim().replace(/^kp/i, '');
+  return EGY_CLUB_BY_ID.get(id) || null;
+}
+
+// ESPN's id for an Egyptian club, found by the club's own English spelling.
+async function espnIdForKora(koraId) {
+  const entry = EGY_CLUB_BY_ID.get(String(koraId));
+  if (!entry) return '';
+  const latin = (entry[2] || []).find((x) => /[a-z]/i.test(x)) || entry[1];
+  try {
+    const r = await fetch(
+      `https://site.web.api.espn.com/apis/common/v3/search?query=${encodeURIComponent(latin)}&limit=25&type=team`,
+      { headers: { 'User-Agent': 'ms10-live-server/1.5' } });
+    const j = r.ok ? await r.json() : null;
+    const hit = ((j || {}).items || []).find(
+      (x) => x.sport === 'soccer' && x.type === 'team' && x.id);
+    return hit ? String(hit.id) : '';
+  } catch (_) { return ''; }
+}
+
+const latinKey = (t) => String(t || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+
+function koraForEspnName(nm) {
+  const n = latinKey(nm);
+  if (!n) return null;
+  for (const c of EGYPT_CLUBS) {
+    for (const alias of c[2] || []) {
+      if (latinKey(alias) === n) return c;
+    }
+  }
+  return null;
+}
+
+// Which Egyptian club is this ESPN team? One request: ESPN answers with the
+// club's own name, and that name is matched against the Egyptian record.
+async function koraForEspnId(espnId, slugs) {
+  const sl = (slugs && slugs[0]) || 'eng.1';
+  try {
+    const r = await fetch(
+      `https://site.web.api.espn.com/apis/site/v2/sports/soccer/${sl}/teams/${espnId}`,
+      { headers: { 'User-Agent': 'ms10-live-server/1.5' } });
+    const j = r.ok ? await r.json() : null;
+    return koraForEspnName(((j || {}).team || {}).displayName || '');
+  } catch (_) { return null; }
+}
+
+// The crest the Egyptian feed carries for its own club - never 365, whose
+// "Al Ittihad" is a different club entirely.
+async function egyCrestFor(koraId) {
+  try {
+    const data = await cached('egy:teams1', 6 * 60 * 60 * 1000, egyTeams);
+    const t = (data.teams || []).find((x) => String(x.id) === `kp${koraId}`);
+    return t && t.logo ? t.logo : '';
+  } catch (_) { return ''; }
+}
+
 function egyptClub(q) {
   const n = arNorm(q);
   if (!n) return null;
@@ -2011,11 +2075,26 @@ const server = http.createServer(async (req, res) => {
     if (p === '/api/club') {
       // One club across competitions: profile + this season's matches in
       // every requested competition where the club has matches.
-      const id = u.searchParams.get('id') || '';
-      const slugs = (u.searchParams.get('slugs') || '')
+      const idRaw = (u.searchParams.get('id') || '').trim();
+      let slugs = (u.searchParams.get('slugs') || '')
         .split(',').filter((x) => /^[a-z]{2,5}\.[0-9a-z_.]+$/.test(x) && x.length <= 30).slice(0, 45);
-      if (!/^\d+$/.test(id) || !slugs.length) return sendJson(res, 400, { error: 'bad club' });
-      const data = await cached(`club:${id}:${slugs.join(',')}`, 5 * 60 * 1000, async () => {
+      // Resolve first, fetch second: an id we do not recognise is refused, and
+      // an id that belongs to another club is never answered with its data.
+      let kora = koraByAnyId(idRaw);
+      let espnId = /^\d+$/.test(idRaw) && !kora ? idRaw : '';
+      if (!kora && espnId) kora = await koraForEspnId(espnId, slugs);
+      if (!kora && !espnId) return sendJson(res, 400, { error: 'bad club' });
+      if (kora) {
+        espnId = espnId || (await espnIdForKora(kora[0]));
+        if (!slugs.length && espnId) {
+          const all = await espnTeamLeagues(espnId).catch(() => []);
+          slugs = ['egy.1', ...all.filter(usableLeague)].slice(0, 45);
+        }
+        if (!slugs.length) slugs = ['egy.1'];
+      }
+      const id = espnId;
+      const canonicalId = kora ? `kp${kora[0]}` : idRaw;
+      const data = await cached(`club:${canonicalId}:${slugs.join(',')}`, 5 * 60 * 1000, async () => {
         const base = 'https://site.web.api.espn.com/apis/site/v2/sports/soccer';
         const get = async (url) => {
           const r = await fetch(url, { headers: { 'User-Agent': 'ms10-live-server/1.4' } });
@@ -2062,7 +2141,7 @@ const server = http.createServer(async (req, res) => {
           const d = new Date(nowD.getFullYear(), nowD.getMonth() + k, 1);
           return `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, '0')}`;
         });
-        const queue = [...slugs];
+        const queue = id ? [...slugs] : [];
         const workers = Array.from({ length: 8 }, async () => {
           while (queue.length) {
             const sl = queue.shift();
@@ -2112,11 +2191,49 @@ const server = http.createServer(async (req, res) => {
         await Promise.all(workers);
         const order = new Map(slugs.map((x, i) => [x, i]));
         comps.sort((x, y) => order.get(x.slug) - order.get(y.slug));
-        if (!profile) {
+        if (!profile && id && slugs.length) {
           const t = await get(`${base}/${slugs[0]}/teams/${id}`);
           if (t && t.team) profile = { id, name: t.team.displayName || '', logo: `https://a.espncdn.com/i/teamlogos/soccer/500/${id}.png`, color: t.team.color || '', location: t.team.location || '', standingSummary: t.team.standingSummary || '' };
         }
-        return JSON.stringify({ team: profile, competitions: comps });
+        // Domestic competitions come from the feed that owns them, and they
+        // are what the club page was missing: ESPN has no record of them for
+        // an Egyptian club at all.
+        if (kora) {
+          const feed = await cached('egy:comps4', 45 * 60 * 1000, egyCompetitions);
+          const kid = `kp${kora[0]}`;
+          const dom = [];
+          for (const c of (feed.competitions || [])) {
+            const evs = (c.events || []).filter(
+              (e) => (e.home && e.home.id === kid) || (e.away && e.away.id === kid));
+            if (!evs.length) continue;
+            dom.push({
+              slug: `egy.c${c.cid}`,
+              name: c.name || '',
+              events: evs.map((e) => ({
+                id: e.id, date: e.date, state: e.state || 'pre',
+                detail: e.detail || '', home: e.home, away: e.away, venue: '',
+              })),
+            });
+          }
+          comps.unshift(...dom);
+        }
+        const crest = kora ? await egyCrestFor(kora[0]) : '';
+        const team = kora
+          ? {
+              ...(profile || {}),
+              id: String(kora[0]),
+              espnId,
+              name: kora[1],
+              logo: crest || ((profile || {}).logo || ''),
+            }
+          : profile;
+        return JSON.stringify({
+          team,
+          nameAr: kora ? kora[1] : '',
+          egypt: !!kora,
+          espnId,
+          competitions: comps,
+        });
       });
       res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Access-Control-Allow-Origin': '*' });
       return res.end(data);
