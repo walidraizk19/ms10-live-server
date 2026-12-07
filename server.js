@@ -328,7 +328,9 @@ async function cached(key, ttlMs, fn) {
 // and the app's own name map is only the fallback. Cached ten minutes: the free
 // tier and 365's request budget are shared, and a table does not change between
 // app opens.
-const LEAGUE365 = { 113: 'bra.1', 72: 'arg.1' };
+// 552 is the Egyptian Premier League on 365: the club page asks for the table
+// of the competition a fixture belongs to, and دوري أورا is that competition.
+const LEAGUE365 = { 113: 'bra.1', 72: 'arg.1', 552: 'egy.1' };
 
 // 365 answers comp 72 partly in Latin. These are the Arabic names our own
 // table already shows, keyed on 365's spelling, so the response is Arabic
