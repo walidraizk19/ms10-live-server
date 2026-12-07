@@ -794,6 +794,14 @@ const POS_AR = { Goalkeeper: 'حراس المرمى', Defender: 'المدافع�
 // "Other" rather than vanishing from the squad.
 // 365's Arabic squad payload names positions in Arabic and carries the position
 // as an id: 1 keeper, 2 defence, 3 midfield, 4 attack.
+// The continental competitions carry no name from ESPN, and an empty label on
+// the club page reads as a broken row. These are the app's own Arabic names for
+// the two it knows; a slug we cannot name is left out rather than shown blank.
+const CAF_AR = {
+  'caf.champions': 'دوري أبطال إفريقيا',
+  'caf.confed': 'كأس الكونفيدرالية الإفريقية',
+};
+
 const POS_ID = { 1: 'Goalkeeper', 2: 'Defender', 3: 'Midfielder', 4: 'Forward' };
 
 const POS_BUCKET = {
@@ -2211,7 +2219,8 @@ const server = http.createServer(async (req, res) => {
                 events.push(ev);
               }
             }
-            if (events.length) comps.push({ slug: sl, name: '', events });
+            const nm = CAF_AR[sl] || '';
+            if (events.length && nm) comps.push({ slug: sl, name: nm, events });
           }
         });
         await Promise.all(workers);
