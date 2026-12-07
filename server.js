@@ -1928,11 +1928,16 @@ const server = http.createServer(async (req, res) => {
           // merged into the one entry rather than listed again.
           const o = JSON.parse(eg);
           const it = o.items[0];
+
           try {
             const en = aliasLookup(q0) || it.name;
             const c = await espnBest(en);
             if (c) {
               it.espnId = String(c.it.id);
+              // 365 answers a crest for the name it uses in English, not the
+              // Arabic one (team=الأهلي is a 404, team=Al Ahly is the crest),
+              // so the logo is asked for with the name ESPN gives.
+              it.logo = `${SELF}/api/crest365?team=${encodeURIComponent(c.nm)}`;
               const comps = await compsFor(c.it.id, '');
               it.comps = [{ slug: 'egy.1' }, ...comps];
             }
