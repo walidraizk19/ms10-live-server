@@ -2062,11 +2062,13 @@ const server = http.createServer(async (req, res) => {
         // One group per line of the pitch, the same order the Egyptian squad
         // page draws. Names stay as ESPN spells them: they are Latin names and
         // inventing Arabic ones would be inventing data.
+        // The same titles the 365 route gives the Egyptian squads, so one app
+        // does not speak two ways about the same four lines of a team.
         const GROUPS = [
-          ['G', 'حراس المرمى'],
-          ['D', 'مدافعون'],
-          ['M', 'وسط'],
-          ['F', 'مهاجمون'],
+          ['G', POS_AR.Goalkeeper],
+          ['D', POS_AR.Defender],
+          ['M', POS_AR.Midfielder],
+          ['F', POS_AR.Forward],
         ];
         const players = ((j || {}).athletes || []).map((a) => {
           const pos = (a.position || {}).abbreviation || '';
